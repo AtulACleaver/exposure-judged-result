@@ -33,7 +33,6 @@
     .access-actions { display: flex; gap: 9px; }
     .message { margin: 12px 0 0; padding: 11px 14px; border-radius: 9px; line-height: 1.45; }
     .message.error { border: 1px solid #edb7b2; background: #fff1ef; color: #922b25; }
-    .message.status { border: 1px solid #c4d5e0; background: #f1f7fb; color: #36576b; }
     .fleet { margin-top: 20px; }
     .summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
     .metric { min-height: 112px; padding: 17px; }
@@ -98,7 +97,6 @@
     </section>
 
     <p id="dashboard-error" data-testid="dashboard-error" class="message error" role="alert" hidden></p>
-    <p id="dashboard-status" class="message status" role="status" aria-live="polite" hidden></p>
 
     <section id="fleet" class="fleet" aria-label="Fleet summary and exposures" hidden>
       <div class="summary" aria-label="Fleet summary">
@@ -138,7 +136,6 @@
       const openButton = document.querySelector('[data-testid="dashboard-open"]');
       const refreshButton = document.querySelector('[data-testid="dashboard-refresh"]');
       const errorBox = document.querySelector('[data-testid="dashboard-error"]');
-      const statusBox = document.getElementById('dashboard-status');
       const fleet = document.getElementById('fleet');
       const ecosystemSelect = document.querySelector('[data-testid="exposures-ecosystem"]');
       const exposureList = document.querySelector('[data-testid="exposures"]');
@@ -166,6 +163,7 @@
       }
 
       function clearFleet() {
+        activeToken = null;
         fleet.hidden = true;
         for (const [testId] of summaryFields) {
           document.querySelector(`[data-testid="${testId}"]`).textContent = '';
@@ -175,16 +173,9 @@
         refreshButton.disabled = true;
       }
 
-      function showStatus(message) {
-        statusBox.textContent = message;
-        statusBox.hidden = false;
-      }
-
       function clearMessages() {
         errorBox.hidden = true;
         errorBox.textContent = '';
-        statusBox.hidden = true;
-        statusBox.textContent = '';
       }
 
       async function getJson(path, token) {
@@ -249,11 +240,11 @@
         emptyMessage.hidden = firstFifty.length !== 0;
       }
 
-      function showAuthError(error) {
+      function showReadError(error) {
         clearFleet();
-        statusBox.hidden = true;
-        statusBox.textContent = '';
-        errorBox.textContent = error.message;
+        errorBox.textContent = error.kind === 'auth'
+          ? error.message
+          : 'The fleet could not be loaded. Check the service and try again.';
         errorBox.hidden = false;
       }
 
@@ -262,7 +253,9 @@
         clearMessages();
         clearFleet();
         if (!token) {
-          showAuthError(new Error('Enter the operations token to open the dashboard.'));
+          const error = new Error('Enter the operations token to open the dashboard.');
+          error.kind = 'auth';
+          showReadError(error);
           return;
         }
         openButton.disabled = true;
@@ -282,8 +275,7 @@
           refreshButton.disabled = false;
         } catch (error) {
           if (currentRequest !== requestNumber) return;
-          if (error.kind === 'auth') showAuthError(error);
-          else showStatus('The fleet could not be loaded. Check the service and try again.');
+          showReadError(error);
         } finally {
           if (currentRequest === requestNumber) openButton.disabled = false;
         }
@@ -301,8 +293,7 @@
           activeToken = token;
         } catch (error) {
           if (currentRequest !== requestNumber) return;
-          if (error.kind === 'auth') showAuthError(error);
-          else showStatus('Exposures could not be loaded. Check the service and try again.');
+          showReadError(error);
         }
       }
 
