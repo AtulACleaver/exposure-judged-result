@@ -1482,6 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
         if s.get("schema") != 3:
             fail(422, "validation_failed", "Invalid Stage 3 state")
         s["schema"] = 4
+        s["history_floor"] = s["high_day"]
         s["acceptance_seq"] = 0
         s["acceptance_log"] = []
         s["history_events"] = []
