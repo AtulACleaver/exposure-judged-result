@@ -475,17 +475,9 @@ class Handler(BaseHTTPRequestHandler):
                 fail(422, "validation_failed", "Invalid export document")
             secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
             stage1 = b["format"] == STAGE1_EXPORT_FORMAT
-            if stage1:
-                # A matching local key verifies the Stage 1 HMAC. On mismatch, the
-                # payload cannot distinguish a different source DB from tampering;
-                # the contract's cross-DB fallback relies on digest and full validation.
-                stage1_mac_matches = hmac.compare_digest(export_mac(secret, b["state"], STAGE1_EXPORT_FORMAT), b["hmac"])
-                if stage1_mac_matches:
-                    authenticated = True
-                else:
-                    authenticated = True
-            else:
-                authenticated = hmac.compare_digest(export_mac(secret, b["state"]), b["hmac"])
+            # Both formats require HMAC verification with the local database key.
+            # Cross-database Stage 1 takeover remains unresolved because its key is not portable.
+            authenticated = hmac.compare_digest(export_mac(secret, b["state"], b["format"]), b["hmac"])
             valid = self.valid_state(b["state"], schema=1 if stage1 else 2)
             if (not authenticated or hashlib.sha256(canonical(b["state"]).encode()).hexdigest() != b["sha256"] or not valid):
                 fail(422, "validation_failed", "Invalid export document")
