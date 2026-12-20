@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 DB_PATH = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
 EXPORT_FORMAT = "exposure-stage2-v1"
+SIGNED_EXPORT_FORMAT = "exposure-stage2-v2"
 STAGE1_EXPORT_FORMAT = "exposure-stage1-v1"
 STAGE1_SIGNED_EXPORT_FORMAT = "exposure-stage1-v2"
 ECOSYSTEMS = ("plain", "wren", "heron", "crane")
@@ -37,12 +38,75 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+class RawBody:
+    def __init__(self, data):
+        self.data = data
+
+
 def fail(status, code, message):
     raise ApiError(status, code, message)
 
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def state_json(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def response_bytes(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def restore_cached_response_order(value):
+    orders = {
+        frozenset(("code", "message")): ("code", "message"),
+        frozenset(("role", "day")): ("role", "day"),
+        frozenset(("team_id", "day")): ("team_id", "day"),
+        frozenset(("introduced", "fixed")): ("introduced", "fixed"),
+        frozenset(("ecosystem", "package", "version", "day")): ("ecosystem", "package", "version", "day"),
+        frozenset(("advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "published_day", "exploited_day")): (
+            "advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "published_day", "exploited_day"),
+        frozenset(("deployment_id", "from", "until", "day")): ("deployment_id", "from", "until", "day"),
+        frozenset(("deployment_id", "team_id", "criticality", "windows", "packages", "last_scan_day")): (
+            "deployment_id", "team_id", "criticality", "windows", "packages", "last_scan_day"),
+        frozenset(("day", "slots", "upgrades")): ("day", "slots", "upgrades"),
+        frozenset(("ecosystem", "package", "version")): ("ecosystem", "package", "version"),
+        frozenset(("deployment_id", "ecosystem", "package", "version")): (
+            "deployment_id", "ecosystem", "package", "version"),
+    }
+    if isinstance(value, list):
+        return [restore_cached_response_order(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    order = orders.get(frozenset(value))
+    keys = order if order is not None else tuple(value)
+    return {key: restore_cached_response_order(value[key]) for key in keys}
+
+
+def cached_response_bytes(entry):
+    encoded = entry.get("body_bytes")
+    if isinstance(encoded, str):
+        return base64.b64decode(encoded, validate=True)
+    return response_bytes(restore_cached_response_order(entry["body"]))
+
+
+def valid_cached_entry(entry):
+    allowed = ({"fingerprint", "status", "body"}, {"fingerprint", "status", "body", "body_bytes"})
+    if not isinstance(entry, dict) or set(entry) not in allowed:
+        return False
+    if not isinstance(entry["fingerprint"], str) or not is_int(entry["status"]) or not 100 <= entry["status"] <= 599:
+        return False
+    if not isinstance(entry["body"], dict):
+        return False
+    if "body_bytes" in entry:
+        try:
+            raw = base64.b64decode(entry["body_bytes"], validate=True)
+            return json.loads(raw.decode("utf-8")) == entry["body"]
+        except (ValueError, UnicodeDecodeError, TypeError):
+            return False
+    return True
 
 
 def empty_state():
@@ -80,12 +144,12 @@ def load_state(con):
 
 
 def save_state(con, state):
-    con.execute("UPDATE state SET value=? WHERE id=1", (canonical(state),))
+    con.execute("UPDATE state SET value=? WHERE id=1", (state_json(state),))
 
 
 def save_snapshot(con, state):
     con.execute("INSERT INTO history_snapshots(day,value) VALUES(?,?)",
-                (state["high_day"], canonical(state)))
+                (state["high_day"], state_json(state)))
 
 
 def state_at(con, state, day):
@@ -115,6 +179,19 @@ def trusted_stage1_public_key():
     return key
 
 
+def trusted_stage2_public_key():
+    path = os.environ.get("EXPOSURE_TRUSTED_STAGE2_PUBLIC_KEY_FILE")
+    if not path:
+        fail(422, "validation_failed", "Invalid export document")
+    try:
+        key = serialization.load_pem_public_key(Path(path).read_bytes())
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        fail(422, "validation_failed", "Invalid export document")
+    if not isinstance(key, Ed25519PublicKey):
+        fail(422, "validation_failed", "Invalid export document")
+    return key
+
+
 def stage1_public_key_id(key):
     public_der = key.public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -125,6 +202,18 @@ def stage1_v2_payload(state, state_sha256, signing_key_id):
     document = {"format": STAGE1_SIGNED_EXPORT_FORMAT, "state": state,
                 "sha256": state_sha256, "signing_key_id": signing_key_id}
     return b"exposure-stage1-v2\0" + canonical(document).encode("utf-8")
+
+
+def stage2_public_key_id(key):
+    public_der = key.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(public_der).hexdigest()
+
+
+def stage2_v2_payload(state, state_sha256, signing_key_id):
+    document = {"format": SIGNED_EXPORT_FORMAT, "state": state,
+                "sha256": state_sha256, "signing_key_id": signing_key_id}
+    return b"exposure-stage2-v2\0" + canonical(document).encode("utf-8")
 
 
 def is_int(v):
@@ -512,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, status, body=None):
         is_html = isinstance(body, str)
-        data = b"" if body is None else (body.encode() if is_html else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode())
+        data = b"" if body is None else (body.encode() if is_html else body.data if isinstance(body, RawBody) else response_bytes(body))
         self.send_response(status)
         if body is not None:
             self.send_header("Content-Type", "text/html; charset=utf-8" if is_html else "application/json; charset=utf-8")
@@ -589,6 +678,23 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     signature = base64.b64decode(b["signature"], validate=True)
                     trusted_key.verify(signature, stage1_v2_payload(
+                        b["state"], b["sha256"], b["signing_key_id"]))
+                except (InvalidSignature, ValueError, TypeError):
+                    fail(422, "validation_failed", "Invalid export document")
+            elif b["format"] == SIGNED_EXPORT_FORMAT:
+                fields(b, {"format", "state", "sha256", "signing_key_id", "signature"})
+                if (not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or
+                        not HASH_RE.fullmatch(b["sha256"]) or
+                        not isinstance(b["signing_key_id"], str) or
+                        not HASH_RE.fullmatch(b["signing_key_id"]) or
+                        not isinstance(b["signature"], str)):
+                    fail(422, "validation_failed", "Invalid export document")
+                trusted_key = trusted_stage2_public_key()
+                if b["signing_key_id"] != stage2_public_key_id(trusted_key):
+                    fail(422, "validation_failed", "Invalid export document")
+                try:
+                    signature = base64.b64decode(b["signature"], validate=True)
+                    trusted_key.verify(signature, stage2_v2_payload(
                         b["state"], b["sha256"], b["signing_key_id"]))
                 except (InvalidSignature, ValueError, TypeError):
                     fail(422, "validation_failed", "Invalid export document")
@@ -775,13 +881,16 @@ class Handler(BaseHTTPRequestHandler):
         fp = fingerprint(method, path, body); previous = s["idempotency"].get(scoped)
         if previous:
             if previous["fingerprint"] != fp: fail(409, "idempotency_key_reuse", "Idempotency key was used for another request")
-            return previous["status"], previous["body"]
+            return previous["status"], RawBody(cached_response_bytes(previous))
         try:
             status, result = operation(s)
         except ApiError as e:
-            s["idempotency"][scoped] = {"fingerprint": fp, "status": e.status, "body": err_body(e)}
+            cached_body = err_body(e)
+            s["idempotency"][scoped] = {"fingerprint": fp, "status": e.status, "body": cached_body,
+                                         "body_bytes": base64.b64encode(response_bytes(cached_body)).decode("ascii")}
             save_state(con, s); con.commit(); raise
-        s["idempotency"][scoped] = {"fingerprint": fp, "status": status, "body": result}
+        s["idempotency"][scoped] = {"fingerprint": fp, "status": status, "body": result,
+                                     "body_bytes": base64.b64encode(response_bytes(result)).decode("ascii")}
         save_state(con, s); save_snapshot(con, s); con.commit()
         return status, result
 
@@ -1024,6 +1133,11 @@ class Handler(BaseHTTPRequestHandler):
         s = json.loads(canonical(old))
         s["schema"] = 3
         s["history_floor"] = s["high_day"]
+        for entry in s["idempotency"].values():
+            if isinstance(entry, dict) and "body" in entry:
+                if "body_bytes" not in entry:
+                    entry["body"] = restore_cached_response_order(entry["body"])
+                    entry["body_bytes"] = base64.b64encode(response_bytes(entry["body"])).decode("ascii")
         for versions in s["releases"].values():
             for version, value in list(versions.items()):
                 if isinstance(value, int):
@@ -1190,8 +1304,7 @@ class Handler(BaseHTTPRequestHandler):
                 integer(entry["day"])
                 if entry["day"] > s["high_day"]: return False
             for entry in s["idempotency"].values():
-                fields(entry, {"fingerprint", "status", "body"}); string(entry["fingerprint"])
-                integer(entry["status"], 100, 599)
+                if not valid_cached_entry(entry): return False
             return True
         except Exception:
             return False
