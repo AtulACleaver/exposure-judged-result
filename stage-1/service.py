@@ -1,7 +1,9 @@
+import hmac
 import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 DB_PATH = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
+EXPORT_FORMAT = "exposure-stage1-v1"
 ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
@@ -39,9 +42,13 @@ def db_connect():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=FULL")
     con.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
+    con.execute("CREATE TABLE IF NOT EXISTS export_auth (id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL)")
+    con.execute("INSERT OR IGNORE INTO export_auth(id,secret) VALUES(1,?)", (secrets.token_bytes(32),))
     row = con.execute("SELECT value FROM state WHERE id=1").fetchone()
     if row is None:
         con.execute("INSERT INTO state(id,value) VALUES(1,?)", (canonical(empty_state()),))
+        con.commit()
+    else:
         con.commit()
     return con
 
@@ -52,6 +59,11 @@ def load_state(con):
 
 def save_state(con, state):
     con.execute("UPDATE state SET value=? WHERE id=1", (canonical(state),))
+
+
+def export_mac(secret, state):
+    payload = b"exposure-stage1-v1\0" + canonical(state).encode()
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
 
 def is_int(v):
@@ -330,14 +342,20 @@ class Handler(BaseHTTPRequestHandler):
             save_state(con, replacement); con.commit(); return 204, None
         if path == "/_test/export" and method == "GET":
             raw = canonical(s)
-            return 200, {"format": "exposure-stage1-v1", "state": s,
-                         "sha256": hashlib.sha256(raw.encode()).hexdigest()}
+            secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
+            return 200, {"format": EXPORT_FORMAT, "state": s,
+                         "sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                         "hmac": export_mac(secret, s)}
         if path == "/_test/import" and method == "POST":
             b = self.read_body()
-            fields(b, {"format", "state", "sha256"})
-            if b["format"] != "exposure-stage1-v1" or not isinstance(b["state"], dict) or not isinstance(b["sha256"], str):
+            fields(b, {"format", "state", "sha256", "hmac"})
+            if b["format"] != EXPORT_FORMAT or not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or not isinstance(b["hmac"], str):
                 fail(422, "validation_failed", "Invalid export document")
-            if hashlib.sha256(canonical(b["state"]).encode()).hexdigest() != b["sha256"] or not self.valid_state(b["state"]):
+            secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
+            expected_mac = export_mac(secret, b["state"])
+            if (not hmac.compare_digest(expected_mac, b["hmac"]) or
+                    hashlib.sha256(canonical(b["state"]).encode()).hexdigest() != b["sha256"] or
+                    not self.valid_state(b["state"])):
                 fail(422, "validation_failed", "Invalid export document")
             save_state(con, b["state"]); con.commit(); return 204, None
         if method not in ("GET", "POST"):
