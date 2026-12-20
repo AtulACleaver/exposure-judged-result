@@ -1,10 +1,10 @@
 # Run Exposure Stage 3
 
-Stage 3 is a standalone HTTP service with SQLite-backed state and history. Build and start it with a persistent volume:
+Stage 3 is a standalone HTTP service with SQLite-backed state and history. Set `KEY_DIR` to the external directory containing the pinned Stage 2 public key (for the local key pair from `stage-1/RUN.md`, this is `$HOME/.config/exposure-stage1-keys`). Build and start it with a persistent volume and a read-only public-key mount:
 
 ```sh
 docker build -t exposure-stage3 -f stage-3/Dockerfile stage-3
-docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-stage3-data:/data exposure-stage3
+docker run --rm -e PORT=8080 -e EXPOSURE_TRUSTED_STAGE2_PUBLIC_KEY_FILE=/run/keys/stage1-public.pem -e EXPOSURE_TRUSTED_STAGE1_PUBLIC_KEY_FILE=/run/keys/stage1-public.pem -p 8080:8080 -v exposure-stage3-data:/data -v "$KEY_DIR/stage1-public.pem:/run/keys/stage1-public.pem:ro" exposure-stage3
 ```
 
 The service listens on `0.0.0.0:8080`. Check readiness with `curl http://localhost:8080/health`.
