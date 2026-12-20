@@ -1,9 +1,9 @@
 # Run Exposure Stage 1
 
-Build and start the HTTP service with persistent state:
+From the repository root, build and start the HTTP service with persistent state:
 
 ```sh
-docker build -t exposure-stage1 .
+docker build -t exposure-stage1 -f stage-1/Dockerfile stage-1
 docker run --rm -e PORT=8080 -p 8080:8080 -v exposure-stage1-data:/data exposure-stage1
 ```
 
