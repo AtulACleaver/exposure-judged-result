@@ -33,6 +33,7 @@
     .access-actions { display: flex; gap: 9px; }
     .message { margin: 12px 0 0; padding: 11px 14px; border-radius: 9px; line-height: 1.45; }
     .message.error { border: 1px solid #edb7b2; background: #fff1ef; color: #922b25; }
+    .message.status { border: 1px solid #c4d5e0; background: #f1f7fb; color: #36576b; }
     .fleet { margin-top: 20px; }
     .summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
     .metric { min-height: 112px; padding: 17px; }
@@ -97,6 +98,7 @@
     </section>
 
     <p id="dashboard-error" data-testid="dashboard-error" class="message error" role="alert" hidden></p>
+    <p id="dashboard-status" class="message status" role="status" aria-live="polite" hidden></p>
 
     <section id="fleet" class="fleet" aria-label="Fleet summary and exposures" hidden>
       <div class="summary" aria-label="Fleet summary">
@@ -136,6 +138,7 @@
       const openButton = document.querySelector('[data-testid="dashboard-open"]');
       const refreshButton = document.querySelector('[data-testid="dashboard-refresh"]');
       const errorBox = document.querySelector('[data-testid="dashboard-error"]');
+      const statusBox = document.getElementById('dashboard-status');
       const fleet = document.getElementById('fleet');
       const ecosystemSelect = document.querySelector('[data-testid="exposures-ecosystem"]');
       const exposureList = document.querySelector('[data-testid="exposures"]');
@@ -176,6 +179,8 @@
       function clearMessages() {
         errorBox.hidden = true;
         errorBox.textContent = '';
+        statusBox.hidden = true;
+        statusBox.textContent = '';
       }
 
       async function getJson(path, token) {
@@ -220,12 +225,12 @@
           const version = document.createElement('span');
           version.className = 'exposure-detail';
           version.dataset.testid = `exposure-${exposure.deployment_id}/${exposure.advisory_id}-version`;
-          version.textContent = `Version ${exposure.version}`;
+          version.textContent = String(exposure.version);
 
           const due = document.createElement('span');
           due.className = 'exposure-detail';
           due.dataset.testid = `exposure-${exposure.deployment_id}/${exposure.advisory_id}-due`;
-          due.textContent = `Fix by day ${String(exposure.fix_by)}`;
+          due.textContent = String(exposure.fix_by);
 
           const state = document.createElement('span');
           state.className = 'state exposure-state';
@@ -242,10 +247,17 @@
 
       function showReadError(error) {
         clearFleet();
-        errorBox.textContent = error.kind === 'auth'
-          ? error.message
-          : 'The fleet could not be loaded. Check the service and try again.';
-        errorBox.hidden = false;
+        if (error.kind === 'auth') {
+          errorBox.textContent = error.message;
+          errorBox.hidden = false;
+          statusBox.hidden = true;
+          statusBox.textContent = '';
+        } else {
+          errorBox.hidden = true;
+          errorBox.textContent = '';
+          statusBox.textContent = 'The fleet could not be loaded. Check the service and try again.';
+          statusBox.hidden = false;
+        }
       }
 
       async function openDashboard(token, ecosystem) {
