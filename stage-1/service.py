@@ -1,3 +1,4 @@
+import base64
 import hmac
 import hashlib
 import json
@@ -6,12 +7,16 @@ import re
 import secrets
 import sqlite3
 import threading
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
 DB_PATH = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
-EXPORT_FORMAT = "exposure-stage1-v1"
+EXPORT_FORMAT = "exposure-stage1-v2"
+LEGACY_EXPORT_FORMAT = "exposure-stage1-v1"
 ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
@@ -62,8 +67,39 @@ def save_state(con, state):
 
 
 def export_mac(secret, state):
-    payload = b"exposure-stage1-v1\0" + canonical(state).encode()
+    payload = LEGACY_EXPORT_FORMAT.encode() + b"\0" + canonical(state).encode()
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def stage1_signing_key():
+    path = os.environ.get("EXPOSURE_EXPORT_SIGNING_KEY_FILE")
+    if not path:
+        fail(503, "export_signing_unavailable", "Export signing key is not configured")
+    try:
+        with open(path, "rb") as key_file:
+            key = serialization.load_pem_private_key(key_file.read(), password=None)
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        fail(503, "export_signing_unavailable", "Export signing key is unavailable")
+    if not isinstance(key, Ed25519PrivateKey):
+        fail(503, "export_signing_unavailable", "Export signing key must be Ed25519")
+    return key
+
+
+def stage1_public_key_id(key):
+    public_der = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(public_der).hexdigest()
+
+
+def stage1_v2_payload(state, state_sha256, signing_key_id):
+    document = {"format": EXPORT_FORMAT, "state": state, "sha256": state_sha256,
+                "signing_key_id": signing_key_id}
+    return b"exposure-stage1-v2\0" + canonical(document).encode("utf-8")
+
+
+def stage1_v2_signature(key, state, state_sha256, signing_key_id):
+    return base64.b64encode(key.sign(
+        stage1_v2_payload(state, state_sha256, signing_key_id))).decode("ascii")
 
 
 def is_int(v):
@@ -342,19 +378,45 @@ class Handler(BaseHTTPRequestHandler):
             save_state(con, replacement); con.commit(); return 204, None
         if path == "/_test/export" and method == "GET":
             raw = canonical(s)
-            secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
-            return 200, {"format": EXPORT_FORMAT, "state": s,
-                         "sha256": hashlib.sha256(raw.encode()).hexdigest(),
-                         "hmac": export_mac(secret, s)}
+            state_sha256 = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            signing_key = stage1_signing_key()
+            signing_key_id = stage1_public_key_id(signing_key)
+            return 200, {"format": EXPORT_FORMAT, "state": s, "sha256": state_sha256,
+                         "signing_key_id": signing_key_id,
+                         "signature": stage1_v2_signature(signing_key, s, state_sha256, signing_key_id)}
         if path == "/_test/import" and method == "POST":
             b = self.read_body()
-            fields(b, {"format", "state", "sha256", "hmac"})
-            if b["format"] != EXPORT_FORMAT or not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or not isinstance(b["hmac"], str):
+            if not isinstance(b, dict) or not isinstance(b.get("format"), str):
                 fail(422, "validation_failed", "Invalid export document")
-            secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
-            expected_mac = export_mac(secret, b["state"])
-            if (not hmac.compare_digest(expected_mac, b["hmac"]) or
-                    hashlib.sha256(canonical(b["state"]).encode()).hexdigest() != b["sha256"] or
+            if b["format"] == EXPORT_FORMAT:
+                fields(b, {"format", "state", "sha256", "signing_key_id", "signature"})
+                if (not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or
+                        not re.fullmatch(r"[0-9a-f]{64}", b["sha256"]) or
+                        not isinstance(b["signing_key_id"], str) or
+                        not re.fullmatch(r"[0-9a-f]{64}", b["signing_key_id"]) or
+                        not isinstance(b["signature"], str)):
+                    fail(422, "validation_failed", "Invalid export document")
+                signing_key = stage1_signing_key()
+                signing_key_id = stage1_public_key_id(signing_key)
+                try:
+                    signature = base64.b64decode(b["signature"], validate=True)
+                    if b["signing_key_id"] != signing_key_id:
+                        fail(422, "validation_failed", "Invalid export document")
+                    signing_key.public_key().verify(
+                        signature, stage1_v2_payload(b["state"], b["sha256"], b["signing_key_id"]))
+                except (InvalidSignature, ValueError, TypeError):
+                    fail(422, "validation_failed", "Invalid export document")
+            elif b["format"] == LEGACY_EXPORT_FORMAT:
+                fields(b, {"format", "state", "sha256", "hmac"})
+                if not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or not isinstance(b["hmac"], str):
+                    fail(422, "validation_failed", "Invalid export document")
+                secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
+                if not hmac.compare_digest(export_mac(secret, b["state"]), b["hmac"]):
+                    fail(422, "validation_failed", "Invalid export document")
+            else:
+                fail(422, "validation_failed", "Invalid export document")
+            if (not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or
+                    hashlib.sha256(canonical(b["state"]).encode("utf-8")).hexdigest() != b["sha256"] or
                     not self.valid_state(b["state"])):
                 fail(422, "validation_failed", "Invalid export document")
             save_state(con, b["state"]); con.commit(); return 204, None
