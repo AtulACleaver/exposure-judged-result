@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections import OrderedDict
 from functools import cmp_to_key
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +32,14 @@ HERON_VERSION_RE = re.compile(r"^(?:(0|[1-9][0-9]{0,8})!)?((?:0|[1-9][0-9]{0,8})
 CRANE_VERSION_RE = re.compile(r"^(?:(0|[1-9][0-9]{0,8}):)?([0-9A-Za-z.+~]+)(?:-([0-9A-Za-z.+~]+))?$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 LOCK = threading.RLock()
+PROJECTION_CACHE = OrderedDict()
+PROJECTION_CACHE_VERSION = 0
+
+
+def invalidate_projection_cache():
+    global PROJECTION_CACHE_VERSION
+    PROJECTION_CACHE_VERSION += 1
+    PROJECTION_CACHE.clear()
 
 
 class ApiError(Exception):
@@ -159,45 +168,90 @@ def apply_patch(target, patch):
             node[keys[-1]] = json.loads(canonical(change["value"]))
 
 
-def project_state(state, day, cutoff):
+def project_state(state, day, cutoff, deployment_id=None):
+    cache_key = (PROJECTION_CACHE_VERSION, state.get("acceptance_seq", 0), day, cutoff, deployment_id)
+    cached = PROJECTION_CACHE.get(cache_key)
+    if cached is not None:
+        PROJECTION_CACHE.move_to_end(cache_key)
+        return json.loads(cached)
+    projected = _project_state_uncached(state, day, cutoff, deployment_id)
+    PROJECTION_CACHE[cache_key] = state_json(projected)
+    PROJECTION_CACHE.move_to_end(cache_key)
+    while len(PROJECTION_CACHE) > 12:
+        PROJECTION_CACHE.popitem(last=False)
+    return json.loads(PROJECTION_CACHE[cache_key])
+
+
+def _project_state_uncached(state, day, cutoff, deployment_id=None):
     base = state.get("timeline_base") or timeline_seed(state)
     view = json.loads(canonical(base))
     events = [event for event in state.get("history_events", [])
               if event["seq"] <= cutoff and event["effective_day"] <= day]
     events.sort(key=lambda event: (event["effective_day"], event["seq"]))
     for event in events:
-        apply_patch(view, event["patch"])
-        if event.get("kind") == "scan":
-            scan_data = event["data"]
-            dep = view["deployments"][scan_data["deployment_id"]]
-            if not any(item.get("seq") == scan_data["scan"].get("seq") for item in dep["scans"]):
-                dep["scans"].append(scan_data["scan"])
-        if event.get("kind") == "acceptance":
-            view.setdefault("acceptances", []).append(event["data"])
-        for dep in view["deployments"].values():
-            scans = [scan for scan in dep.get("scans", [])
-                     if scan.get("day", 0) <= event["effective_day"] and
-                     scan.get("seq", 0) <= event["seq"]]
-            if scans:
-                latest = max(scans, key=lambda scan: (scan["day"], scan.get("seq", 0)))
-                dep["packages"] = {package_key(item.get("ecosystem", "plain"), item["package"]): item["version"]
-                                    for item in latest["packages"]}
-                dep["last_scan_day"] = max(scan["day"] for scan in scans)
-        if event.get("kind") in {"scan", "advisory", "amendment", "withdrawal", "change"}:
-            reconcile_all(view, event["effective_day"])
-    for dep in view["deployments"].values():
-        scans = [scan for scan in dep.get("scans", []) if scan.get("day", 0) <= day]
-        if scans:
-            latest = max(scans, key=lambda scan: (scan["day"], scan.get("seq", 0)))
-            dep["packages"] = {package_key(item.get("ecosystem", "plain"), item["package"]): item["version"]
-                                for item in latest["packages"]}
-            dep["last_scan_day"] = max(scan["day"] for scan in scans)
+        data = (json.loads(canonical(event["data"])) if event.get("data") is not None else None)
+        if "patch" in event:
+            # Read legacy Stage 4 snapshots written by the first candidate while a
+            # deployment is rolling forward to typed event facts.
+            apply_patch(view, event["patch"])
         else:
-            dep["packages"] = {}
-            dep["last_scan_day"] = None
-    # Recompute end-of-day exposure truth after all same-day accepted facts.
-    if events:
-        reconcile_all(view, day)
+            # Projection must not mutate the append-only event payload. Several
+            # facts are assigned into the projected view and later reconciliation
+            # mutates those records in place.
+            kind = event["kind"]
+            if kind == "release":
+                view["releases"].setdefault(data["key"], {})[data["version"]] = data["record"]
+            elif kind == "advisory":
+                view["advisories"][data["advisory_id"]] = data["advisory"]
+            elif kind == "amendment":
+                advisory = view["advisories"][data["advisory_id"]]
+                advisory.update(data["changes"])
+                advisory["amended_day"] = data["day"]
+            elif kind == "withdrawal":
+                view["advisories"][data["advisory_id"]]["withdrawn_day"] = data["day"]
+            elif kind == "exploit":
+                view["advisories"][data["advisory_id"]]["exploited_day"] = data["since"]
+            elif kind == "change":
+                view["deployments"][data["deployment_id"]]["changes"].append(data["change"])
+            elif kind == "token":
+                view["token_history"][data["token"]] = data["entry"]
+                if data["role"] == "team":
+                    view["teams"][data["team_id"]]["token"] = data["token"]
+                else:
+                    view["roles"][data["role"]] = data["token"]
+            elif kind == "yank":
+                view["yanks"].setdefault(data["key"], {})[data["version"]] = data["day"]
+            elif kind == "freeze":
+                view["freezes"].append(data["freeze"])
+            elif kind == "plan":
+                view["plans"][str(data["day"])] = data["plan"]
+        if event.get("kind") == "scan":
+            scan_data = data
+            if deployment_id is None or scan_data["deployment_id"] == deployment_id:
+                dep = view["deployments"][scan_data["deployment_id"]]
+                if not any(item.get("seq") == scan_data["scan"].get("seq") for item in dep["scans"]):
+                    dep["scans"].append(scan_data["scan"])
+        if event.get("kind") == "acceptance":
+            view.setdefault("acceptances", []).append(data)
+        if event.get("kind") == "scan":
+            if deployment_id is None or scan_data["deployment_id"] == deployment_id:
+                scans = [scan for scan in dep.get("scans", [])
+                         if scan.get("day", 0) <= event["effective_day"] and
+                         scan.get("seq", 0) <= event["seq"]]
+                if scans:
+                    latest = max(scans, key=lambda scan: (scan["day"], scan.get("seq", 0)))
+                    dep["packages"] = {package_key(item.get("ecosystem", "plain"), item["package"]): item["version"]
+                                        for item in latest["packages"]}
+                    dep["last_scan_day"] = max(scan["day"] for scan in scans)
+                else:
+                    dep["packages"] = {}
+                    dep["last_scan_day"] = None
+                reconcile_deployment(view, dep, event["effective_day"])
+        elif event.get("kind") in {"advisory", "amendment", "withdrawal"}:
+            if deployment_id is None:
+                reconcile_advisory(view, data["advisory_id"], event["effective_day"])
+            else:
+                reconcile_one_advisory(view, data["advisory_id"], deployment_id, event["effective_day"])
     view["high_day"] = day
     view["acceptance_seq"] = cutoff
     view["history_events"] = []
@@ -213,6 +267,50 @@ def reconcile_all(state, day):
         advisory = state["advisories"].get(exposure["advisory_id"])
         if advisory is not None:
             exposure["fix_by"] = exposure["opened_day"] + fix_after(advisory["severity"])
+
+
+def reconcile_advisory(state, advisory_id, day):
+    advisory = state["advisories"].get(advisory_id)
+    if advisory is None:
+        return
+    key = package_key(advisory.get("ecosystem", "plain"), advisory["package"])
+    affected = {exposure["deployment_id"] for exposure in state["exposures"]
+                if exposure["advisory_id"] == advisory_id}
+    affected.update(did for did, deployment in state["deployments"].items()
+                    if key in deployment["packages"])
+    for did in affected:
+        reconcile_one_advisory(state, advisory_id, did, day)
+
+
+def reconcile_one_advisory(state, advisory_id, deployment_id, day):
+    advisory = state["advisories"].get(advisory_id)
+    deployment = state["deployments"][deployment_id]
+    key = package_key(advisory.get("ecosystem", "plain"), advisory["package"])
+    running = deployment["packages"].get(key)
+    covered = (running is not None and day >= advisory["published_day"] and
+               not (advisory.get("withdrawn_day") is not None and day >= advisory["withdrawn_day"]) and
+               in_ranges(running, advisory["ranges"], advisory.get("ecosystem", "plain")))
+    for exposure in state["exposures"]:
+        if (exposure["deployment_id"] != deployment_id or exposure["advisory_id"] != advisory_id or
+                exposure["closed_day"] is not None):
+            continue
+        if not covered:
+            exposure["closed_day"] = day
+        else:
+            via = via_for(state, deployment, key)
+            exposure["version"] = running
+            exposure["via"] = via
+            snapshot = {"day": day, "version": running, "via": via}
+            if (not exposure.get("snapshots") or exposure["snapshots"][-1]["version"] != running or
+                    exposure["snapshots"][-1]["via"] != via):
+                exposure.setdefault("snapshots", []).append(snapshot)
+    if covered:
+        open_for(state, deployment_id, advisory, advisory.get("ecosystem", "plain"),
+                 advisory["package"], running, day)
+    if advisory_id in {exposure["advisory_id"] for exposure in state["exposures"]}:
+        for exposure in state["exposures"]:
+            if exposure["advisory_id"] == advisory_id:
+                exposure["fix_by"] = exposure["opened_day"] + fix_after(advisory["severity"])
 
 
 def db_connect():
@@ -604,6 +702,10 @@ def via_for(s, dep, target_key):
 
 def reconcile_deployment(s, dep, day):
     did = dep["deployment_id"]
+    advisories_by_key = {}
+    for advisory in s["advisories"].values():
+        key = package_key(advisory.get("ecosystem", "plain"), advisory["package"])
+        advisories_by_key.setdefault(key, []).append(advisory)
     for exposure in s["exposures"]:
         if exposure["deployment_id"] == did and exposure["closed_day"] is None:
             key = package_key(exposure.get("ecosystem", "plain"), exposure["package"])
@@ -621,9 +723,8 @@ def reconcile_deployment(s, dep, day):
                 if not exposure.get("snapshots") or exposure["snapshots"][-1]["version"] != running or exposure["snapshots"][-1]["via"] != via:
                     exposure.setdefault("snapshots", []).append(snapshot)
     for key, ver in dep["packages"].items():
-        for adv in s["advisories"].values():
-            if package_key(adv.get("ecosystem", "plain"), adv["package"]) == key:
-                open_for(s, did, adv, adv.get("ecosystem", "plain"), adv["package"], ver, day)
+        for adv in advisories_by_key.get(key, ()):
+            open_for(s, did, adv, adv.get("ecosystem", "plain"), adv["package"], ver, day)
 
 
 def deployment_json(s, dep):
@@ -772,6 +873,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/_test/reset" and method == "POST":
             b = self.read_body(); replacement = validate_reset(b)
             replacement["timeline_base"] = timeline_seed(replacement)
+            invalidate_projection_cache()
             con.execute("DELETE FROM history_snapshots")
             save_state(con, replacement); save_snapshot(con, replacement); con.commit(); return 204, None
         if path == "/_test/export" and method == "GET":
@@ -806,6 +908,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise
             except Exception:
                 fail(422, "validation_failed", "Invalid export document")
+            invalidate_projection_cache()
             con.execute("DELETE FROM history_snapshots")
             save_state(con, imported); save_snapshot(con, imported); con.commit(); return 204, None
         if method not in ("GET", "POST"):
@@ -1003,7 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
         if previous:
             if previous["fingerprint"] != fp: fail(409, "idempotency_key_reuse", "Idempotency key was used for another request")
             return previous["status"], RawBody(cached_response_bytes(previous))
-        before = json.loads(canonical(s))
+        previous_high_day = s["high_day"]
         try:
             status, result = operation(s)
         except ApiError as e:
@@ -1014,35 +1117,67 @@ class Handler(BaseHTTPRequestHandler):
         request_day = body.get("day", s["high_day"]) if isinstance(body, dict) else s["high_day"]
         effective_day = body.get("since", request_day) if path.endswith("/exploited") and isinstance(body, dict) else request_day
         s["acceptance_seq"] = s.get("acceptance_seq", 0) + 1
-        patch = diff_patch(before, s)
         kind = ("scan" if path.endswith("/scans") else "advisory" if path == "/advisories" else
+                "token" if path == "/tokens" else "yank" if path == "/yanks" else
+                "freeze" if path == "/freezes" else "plan" if path == "/plans" else
+                "release" if path == "/releases" else
                 "amendment" if path.endswith("/amendments") else "withdrawal" if path.endswith("/withdrawal") else
                 "exploit" if path.endswith("/exploited") else "acceptance" if path == "/acceptances" else
                 "change" if path.endswith("/changes") else "other")
         if kind == "scan":
-            patch = [change for change in patch if not (change["path"][:2] == ["deployments", path.split("/")[2]] and
-                    len(change["path"]) > 2 and change["path"][2] in {"scans", "packages", "last_scan_day"})]
             did = path.split("/")[2]
             scan_data = next(item for item in s["deployments"][did]["scans"] if item.get("seq") == s["acceptance_seq"])
             event_data = {"deployment_id": did, "scan": scan_data}
+        elif kind == "release":
+            eco = body.get("ecosystem", "plain")
+            key = package_key(eco, body["package"])
+            event_data = {"key": key, "version": body["version"], "record": s["releases"][key][body["version"]]}
         elif kind == "acceptance":
-            event_data = {"deployment_id": body["deployment_id"], "advisory_id": body["advisory_id"],
-                          "from": body["day"], "until": body["until"]}
+            event_data = s["acceptances"][-1]
+        elif kind == "advisory":
+            event_data = {"advisory_id": body["advisory_id"], "advisory": s["advisories"][body["advisory_id"]]}
+        elif kind == "amendment":
+            event_data = {"advisory_id": path.split("/")[2], "day": body["day"],
+                          "changes": {key: body[key] for key in ("ranges", "severity") if key in body}}
+        elif kind == "withdrawal":
+            event_data = {"advisory_id": path.split("/")[2], "day": body["day"]}
+        elif kind == "exploit":
+            event_data = {"advisory_id": path.split("/")[2], "since": effective_day}
+        elif kind == "change":
+            did = path.split("/")[2]
+            event_data = {"deployment_id": did, "change": s["deployments"][did]["changes"][-1]}
+        elif kind == "token":
+            target = self.token_target(body)
+            role, team_id = target
+            event_data = {"role": role, "team_id": team_id, "token": body["token"],
+                          "entry": s["token_history"][body["token"]]}
+        elif kind == "yank":
+            eco = body.get("ecosystem", "plain")
+            key = package_key(eco, body["package"])
+            event_data = {"key": key, "version": self._released_text(s, key, eco, body["version"]),
+                          "day": body["day"]}
+        elif kind == "freeze":
+            event_data = {"freeze": s["freezes"][-1]}
+        elif kind == "plan":
+            event_data = {"day": body["day"], "plan": s["plans"][str(body["day"])]}
         else:
-            event_data = None
+            event_data = {"noop": True}
         s["history_events"].append({"seq": s["acceptance_seq"], "request_day": request_day,
-                                    "effective_day": effective_day, "kind": kind, "patch": patch, "data": event_data})
+                                    "effective_day": effective_day, "kind": kind, "data": event_data})
         s["acceptance_log"].append({"seq": s["acceptance_seq"], "request_day": request_day})
-        projected = project_state(s, s["high_day"], s["acceptance_seq"])
-        s["exposures"] = projected["exposures"]
-        s["acceptances"] = projected.get("acceptances", [])
-        s["advisories"] = projected["advisories"]
-        for did, dep in projected["deployments"].items():
-            s["deployments"][did]["packages"] = dep["packages"]
-            s["deployments"][did]["last_scan_day"] = dep["last_scan_day"]
+        invalidate_projection_cache()
+        if kind == "scan" and effective_day < previous_high_day:
+            did = path.split("/")[2]
+            projected = project_state(s, s["high_day"], s["acceptance_seq"], deployment_id=did)
+            s["exposures"] = [exposure for exposure in s["exposures"] if exposure["deployment_id"] != did]
+            s["exposures"].extend(exposure for exposure in projected["exposures"]
+                                  if exposure["deployment_id"] == did)
+            s["deployments"][did]["packages"] = projected["deployments"][did]["packages"]
+            s["deployments"][did]["last_scan_day"] = projected["deployments"][did]["last_scan_day"]
         s["idempotency"][scoped] = {"fingerprint": fp, "status": status, "body": result,
                                      "body_bytes": base64.b64encode(response_bytes(result)).decode("ascii")}
-        save_state(con, s); save_snapshot(con, s, request_day); con.commit()
+        save_state(con, s)
+        con.commit()
         return status, result
 
     def release(self, s, b):
@@ -1061,9 +1196,11 @@ class Handler(BaseHTTPRequestHandler):
              "severity": b["severity"], "likelihood": b["likelihood"], "published_day": b["day"], "exploited_day": None,
              "amended_day": None, "withdrawn_day": None}
         s["advisories"][a["advisory_id"]] = a
+        key = package_key(a["ecosystem"], a["package"])
         for dep in s["deployments"].values():
-            key = package_key(a["ecosystem"], a["package"])
-            if key in dep["packages"]: open_for(s, dep["deployment_id"], a, a["ecosystem"], a["package"], dep["packages"][key], b["day"])
+            version = dep["packages"].get(key)
+            if version is not None:
+                open_for(s, dep["deployment_id"], a, a["ecosystem"], a["package"], version, b["day"])
         s["high_day"] = max(s["high_day"], b["day"])
         return 201, {"advisory": advisory_json(a)}
 
@@ -1099,18 +1236,15 @@ class Handler(BaseHTTPRequestHandler):
         if "ranges" in body: adv["ranges"] = body["ranges"]
         if "severity" in body: adv["severity"] = body["severity"]
         adv["amended_day"] = body["day"]
-        for exposure in s["exposures"]:
-            if exposure["advisory_id"] == aid:
-                exposure["fix_by"] = exposure["opened_day"] + fix_after(adv["severity"])
         s["high_day"] = max(s["high_day"], body["day"])
-        reconcile_all(s, body["day"])
+        reconcile_advisory(s, aid, body["day"])
         return 200, {"advisory": advisory_json(adv)}
 
     def withdraw(self, s, aid, day):
         check_day(s, day); adv = s["advisories"][aid]
         if adv.get("withdrawn_day") is not None: fail(409, "withdrawn", "Advisory has been withdrawn")
         adv["withdrawn_day"] = day; s["high_day"] = max(s["high_day"], day)
-        reconcile_all(s, day)
+        reconcile_advisory(s, aid, day)
         return 200, {"advisory": advisory_json(adv)}
 
     def accept(self, s, did, aid, day, until):
@@ -1536,8 +1670,11 @@ class Handler(BaseHTTPRequestHandler):
                     integer(entry["request_day"])
                     if entry["request_day"] > s["high_day"]: return False
                 for index, event in enumerate(s["history_events"], 1):
-                    fields(event, {"seq", "request_day", "effective_day", "kind", "patch", "data"})
-                    if event["seq"] != index or not isinstance(event["kind"], str) or not isinstance(event["patch"], list): return False
+                    fields(event, {"seq", "request_day", "effective_day", "kind"}, {"patch", "data"})
+                    if event["seq"] != index or not isinstance(event["kind"], str): return False
+                    if "patch" in event and not isinstance(event["patch"], list): return False
+                    if "data" not in event and "patch" not in event: return False
+                    if "data" in event and not isinstance(event["data"], dict): return False
                     integer(event["request_day"]); integer(event["effective_day"])
                     if event["request_day"] > s["high_day"] or event["effective_day"] > event["request_day"]: return False
                 for acceptance in s["acceptances"]:
