@@ -1,4 +1,4 @@
-# Exposure judged run — human-input audit for Matilde
+# Exposure judged run: human-input audit
 
 **Nine human inputs appear in the Band transcript.** Atul Anand sent one kickoff covering Stages 1–4, answered five structured agent questions, and sent three additional messages directing the work. All eight follow-ups preceded the final Stage 4 report. The room record shows human intervention after dispatch, contrary to the participant guide's dispatch-only autonomy condition. The organizers determine the submission outcome.
 

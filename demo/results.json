@@ -1,0 +1,23 @@
+{
+  "today": {
+    "day": 3,
+    "open_exposures": 1,
+    "overdue": 0,
+    "exploited_open": 0,
+    "risk": 425
+  },
+  "day_1_with_current_knowledge": {
+    "day": 1,
+    "open_exposures": 1,
+    "overdue": 0,
+    "exploited_open": 0,
+    "risk": 425
+  },
+  "day_1_as_known_at_the_time": {
+    "day": 1,
+    "open_exposures": 0,
+    "overdue": 0,
+    "exploited_open": 0,
+    "risk": 0
+  }
+}

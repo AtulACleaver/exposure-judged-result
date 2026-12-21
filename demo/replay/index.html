@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Exposure | Fleet risk replay</title>
+<style>
+:root{--bg:#101413;--surface:#171e1b;--inset:#121815;--line:#2c3730;--ink:#f1f6f1;--muted:#a5b3a9;--accent:#baf58d;--teal:#75d6b3;--rail:#26332a;--sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}html{scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}a{color:inherit;text-decoration:none}button,a{touch-action:manipulation}button{font:inherit}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}button:active{transform:translateY(1px)}h1,h2,h3,p{margin:0}code,.mono{font-family:var(--mono)}code{overflow-wrap:anywhere}
+.shell{width:min(1180px,calc(100% - 64px));margin:auto}.top{border-bottom:1px solid var(--line)}.top .shell{min-height:70px;display:flex;align-items:center;gap:28px}.brand{display:flex;align-items:center;gap:11px;font-weight:750;letter-spacing:-.02em;font-size:18px}.mark{position:relative;display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:var(--accent);color:#142113;font:800 17px var(--mono)}.status{margin-left:auto;color:var(--muted);display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:13px}.status:before{content:"";width:7px;height:7px;background:var(--teal);border-radius:50%}nav{display:flex;gap:24px;margin-left:8px;color:var(--muted);font-size:14px}nav a:hover,.text-link:hover{color:var(--accent)}
+main{padding:45px 0 64px}.intro{display:flex;align-items:flex-end;justify-content:space-between;gap:25px;margin-bottom:28px}.tag{font:11px/1.3 var(--mono);text-transform:uppercase;letter-spacing:.14em;color:var(--teal);margin-bottom:10px}.intro h1{font-size:clamp(36px,5vw,57px);line-height:1.02;letter-spacing:-.055em;margin-bottom:12px}.intro p:not(.tag){color:var(--muted);max-width:62ch}.download{white-space:nowrap;background:#232d25;color:var(--ink);border:1px solid #455445;border-radius:8px;padding:10px 15px;cursor:pointer;font-weight:650;font-size:13px}.download:hover{background:#303e32}.download span{color:var(--accent);margin-right:7px;font-size:15px}.view-panel{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--surface);margin-bottom:13px}.view-label{color:var(--muted);font-size:13px;flex:none}.switch{display:flex;gap:4px;background:var(--inset);border:1px solid var(--line);border-radius:8px;padding:4px}.switch button{border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);padding:7px 13px;font-size:13px;font-weight:650;cursor:pointer;white-space:nowrap}.switch button:hover{color:var(--ink)}.switch [aria-pressed=true]{background:#2b3e2c;color:var(--accent);border-color:#456147}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-bottom:16px}.metric{background:var(--surface);border:1px solid var(--line);min-height:91px;border-radius:10px;padding:13px 17px}.metric:first-child{border-color:#436148;background:#1d2a20}.metric-label{color:var(--muted);font-size:13px}.metric-value{display:block;font:600 29px/1.15 var(--mono);letter-spacing:-.045em;margin-top:7px}.metric:first-child .metric-value{color:var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1.43fr) minmax(280px,1fr);gap:16px}.card{border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:19px 21px;min-width:0}.card h2{font-size:18px;font-weight:720;letter-spacing:-.02em}.sub{font-size:13px;color:var(--muted);margin-top:3px}.plot{margin:16px 0 15px}.scale{margin-left:126px;display:flex;justify-content:space-between;color:var(--muted);font:10px var(--mono);padding:0 3px 0 0}.bar-row{color:var(--ink);width:100%;display:grid;grid-template-columns:116px minmax(0,1fr);gap:10px;align-items:center;padding:7px 0;background:transparent;border:0;text-align:left;cursor:pointer;border-radius:5px}.bar-row:focus-visible{outline-offset:2px}.bar-row:hover .bar-label,.bar-row[aria-pressed=true] .bar-label{color:var(--accent)}.bar-label{font-size:12px;color:var(--muted);line-height:1.3}.track{min-height:26px;display:block;position:relative;background:repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 20%);border-right:1px solid var(--line)}.bar{position:absolute;inset:4px auto 4px 0;width:var(--width);border-radius:0 4px 4px 0;background:#5b7965}.bar-row[aria-pressed=true] .bar{background:var(--accent)}.bar-number{position:absolute;left:var(--width);top:50%;transform:translateY(-50%);padding-left:6px;font:600 11px var(--mono);color:var(--ink)}.verdict{background:var(--inset);border-left:2px solid var(--accent);padding:9px 11px;color:var(--muted);font-size:13px;min-height:58px}.timeline{padding:0;margin:16px 0 0;list-style:none;display:grid;gap:13px}.timeline li{position:relative;padding-left:18px}.timeline li:before{content:"";position:absolute;left:3px;top:8px;width:6px;height:6px;border-radius:50%;background:var(--teal);z-index:1}.timeline li:not(:last-child):after{content:"";position:absolute;top:11px;bottom:-19px;left:5px;width:1px;background:#405245}.timeline strong{display:block;font-size:13px;font-weight:650}.timeline p{font-size:12px;color:var(--muted);margin-top:2px}.timeline time{font:10px var(--mono);color:var(--teal);margin-right:7px;text-transform:uppercase;letter-spacing:.02em}
+.exposures{margin-top:16px;padding-bottom:12px}.table-wrap{overflow:auto;margin-top:10px}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th,td{padding:10px 12px;border-top:1px solid var(--line);font-size:13px}th:first-child,td:first-child{padding-left:0}th{color:var(--muted);font-weight:550}.open{display:inline-block;background:#2e412f;color:var(--accent);font-size:11px;border-radius:999px;padding:2px 8px}.empty{margin:12px 0 5px;color:var(--muted);padding:14px;border:1px dashed #496052;border-radius:8px}.foot{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-top:16px;color:var(--muted);font-size:12px}.text-link{color:var(--teal)}details{margin-top:14px;border:1px solid var(--line);background:var(--inset);border-radius:9px;padding:10px 13px}summary{cursor:pointer;color:var(--muted);font-size:13px}pre{overflow:auto;margin:13px 0 3px;max-height:320px;color:var(--teal);font:12px/1.55 var(--mono)}[hidden]{display:none!important}
+@media(max-width:850px){.shell{width:calc(100% - 40px)}.grid{grid-template-columns:1fr}.timeline{grid-template-columns:1fr 1fr 1fr;gap:14px}.timeline li:not(:last-child):after{display:none}}
+@media(max-width:600px){.shell{width:calc(100% - 28px)}.top .shell{min-height:62px;gap:10px}nav{display:none}.status{font-size:12px}main{padding-top:28px}.intro{align-items:flex-start;flex-direction:column;gap:13px;margin-bottom:18px}.intro p:not(.tag){font-size:14px}.view-panel{align-items:stretch;flex-direction:column;gap:7px;padding:10px}.switch button{white-space:normal;flex:1;padding:6px;line-height:1.25;font-size:12px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.metric{padding:10px 12px;min-height:70px}.metric-value{font-size:24px}.card{padding:15px 13px}.timeline{grid-template-columns:1fr}.timeline li:not(:last-child):after{display:block}.bar-row{grid-template-columns:85px minmax(0,1fr);gap:7px}.scale{margin-left:92px}.bar-label{font-size:11px}.foot{flex-direction:column}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header class="top"><div class="shell">
+  <a href="#overview" class="brand"><span class="mark" aria-hidden="true">E</span>Exposure</a>
+  <nav aria-label="Sections"><a href="#overview">Overview</a><a href="#timeline">Event timeline</a><a href="#data">Sample data</a></nav>
+  <span class="status">Read-only · Synthetic fleet</span>
+</div></header>
+<main class="shell" id="overview">
+  <div class="intro"><div><p class="tag">Stage 4 / Late scan replay</p><h1>Fleet risk replay</h1><p>See how a late deployment scan changes the answer to a day-one security advisory.</p></div><button class="download" type="button" id="download"><span aria-hidden="true">↓</span>Download sample JSON</button></div>
+  <section class="view-panel" aria-label="Snapshot controls">
+    <span class="view-label">Choose a snapshot</span>
+    <div class="switch" id="view-picker" role="group" aria-label="Snapshot">
+      <button type="button" data-snapshot="day_1_as_known_at_the_time" aria-pressed="false">Day 1 · As known then</button>
+      <button type="button" data-snapshot="day_1_with_current_knowledge" aria-pressed="true">Day 1 · After late scan</button>
+      <button type="button" data-snapshot="today" aria-pressed="false">Day 3 · Latest</button>
+    </div>
+  </section>
+  <section class="metrics" aria-label="Snapshot metrics">
+    <div class="metric"><span class="metric-label">Fleet risk</span><strong class="metric-value" data-metric="risk">425</strong></div>
+    <div class="metric"><span class="metric-label">Open exposures</span><strong class="metric-value" data-metric="open_exposures">1</strong></div>
+    <div class="metric"><span class="metric-label">Overdue</span><strong class="metric-value" data-metric="overdue">0</strong></div>
+    <div class="metric"><span class="metric-label">Exploited, open</span><strong class="metric-value" data-metric="exploited_open">0</strong></div>
+  </section>
+  <div class="grid">
+    <section class="card" aria-labelledby="risk-heading">
+      <h2 id="risk-heading">Fleet risk by snapshot</h2><p class="sub">Risk score · Select a row to inspect its exposures.</p>
+      <div class="plot" id="risk-chart" role="group" aria-label="Risk comparison chart"><div class="scale" aria-hidden="true"><span>0</span><span>100</span><span>200</span><span>300</span><span>400</span><span>500</span></div></div>
+      <p class="verdict" id="verdict" role="status"></p>
+    </section>
+    <section class="card" id="timeline" aria-labelledby="timeline-heading">
+      <h2 id="timeline-heading">Event timeline</h2><p class="sub">In the order Exposure received the data.</p>
+      <ol class="timeline" id="events"></ol>
+    </section>
+  </div>
+  <section class="card exposures" aria-labelledby="exposures-heading">
+    <h2 id="exposures-heading">Open exposures <span class="sub mono" id="snapshot-day"></span></h2>
+    <div class="table-wrap" id="exposure-table"><table><thead><tr><th scope="col">Deployment</th><th scope="col">Advisory</th><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Fixed in</th><th scope="col">Status</th></tr></thead><tbody id="exposure-rows"></tbody></table></div>
+    <p id="empty" class="empty" hidden>No open exposures were visible in this snapshot.</p>
+  </section>
+  <details id="data"><summary>View sample JSON</summary><pre id="json-output"></pre></details>
+  <footer class="foot"><span>Three snapshots from the Stage 4 synthetic fixture.</span><a class="text-link" href="https://github.com/AtulACleaver/exposure-judged-result" target="_blank" rel="noopener noreferrer">Source repository ↗</a></footer>
+</main>
+<script type="application/json" id="fixture">
+{
+  "summaries": {
+    "today": {
+      "day": 3,
+      "open_exposures": 1,
+      "overdue": 0,
+      "exploited_open": 0,
+      "risk": 425
+    },
+    "day_1_with_current_knowledge": {
+      "day": 1,
+      "open_exposures": 1,
+      "overdue": 0,
+      "exploited_open": 0,
+      "risk": 425
+    },
+    "day_1_as_known_at_the_time": {
+      "day": 1,
+      "open_exposures": 0,
+      "overdue": 0,
+      "exploited_open": 0,
+      "risk": 0
+    }
+  },
+  "events": [
+    {
+      "received": "Day 1",
+      "title": "Advisory published",
+      "detail": "demo-http 1.0.0 falls in the affected range. Severity is 85."
+    },
+    {
+      "received": "Day 3",
+      "title": "Fleet clock advances",
+      "detail": "An unrelated package release moves the latest recorded day to day 3."
+    },
+    {
+      "received": "Day 3",
+      "title": "Late scan arrives",
+      "detail": "A scan from day 1 reports demo-http 1.0.0 running on demo-web."
+    }
+  ],
+  "exposure": {
+    "deployment": "demo-web",
+    "advisory": "demo-1",
+    "package": "demo-http",
+    "installed": "1.0.0",
+    "fixed_in": "1.1.0",
+    "status": "Open"
+  }
+}
+</script>
+<script>
+const fixture = JSON.parse(document.querySelector('#fixture').textContent);
+const { summaries, events, exposure } = fixture;
+const views = [
+  ['day_1_as_known_at_the_time', 'Day 1 · As known then', 'The advisory was available, but the affected deployment had not yet been reported.'],
+  ['day_1_with_current_knowledge', 'Day 1 · After late scan', 'With the late scan included, Exposure can see that demo-web was already affected on day 1.'],
+  ['today', 'Day 3 · Latest', 'The latest view still shows one open exposure. The fixed version 1.1.0 is available.'],
+];
+const chart = document.querySelector('#risk-chart');
+const buttons = document.querySelector('#view-picker');
+const table = document.querySelector('#exposure-table');
+const empty = document.querySelector('#empty');
+
+for (const [key, label] of views) {
+  const risk = summaries[key].risk;
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'bar-row';
+  row.dataset.snapshot = key;
+  row.setAttribute('aria-label', `${label}, fleet risk ${risk}`);
+  row.setAttribute('aria-pressed', 'false');
+  row.style.setProperty('--width', `${risk / 5}%`);
+  row.innerHTML = '<span class="bar-label"></span><span class="track" aria-hidden="true"><span class="bar"></span><span class="bar-number"></span></span>';
+  row.querySelector('.bar-label').textContent = label;
+  row.querySelector('.bar-number').textContent = risk;
+  chart.append(row);
+}
+
+for (const event of events) {
+  const row = document.createElement('li');
+  const title = document.createElement('strong');
+  const day = document.createElement('time');
+  day.textContent = event.received;
+  title.append(day, event.title);
+  const note = document.createElement('p');
+  note.textContent = event.detail;
+  row.append(title, note);
+  document.querySelector('#events').append(row);
+}
+
+const exposureRow = document.createElement('tr');
+for (const value of Object.values(exposure)) {
+  const cell = document.createElement('td');
+  const text = document.createElement(value === 'Open' ? 'span' : 'code');
+  if (value === 'Open') text.className = 'open';
+  text.textContent = value;
+  cell.append(text);
+  exposureRow.append(cell);
+}
+document.querySelector('#exposure-rows').append(exposureRow);
+
+function selectSnapshot(key) {
+  const active = summaries[key];
+  for (const element of document.querySelectorAll('[data-snapshot]')) {
+    element.setAttribute('aria-pressed', String(element.dataset.snapshot === key));
+  }
+  for (const element of document.querySelectorAll('[data-metric]')) {
+    element.textContent = active[element.dataset.metric];
+  }
+  document.querySelector('#snapshot-day').textContent = `· Day ${active.day}`;
+  document.querySelector('#verdict').textContent = views.find(view => view[0] === key)[2];
+  table.hidden = active.open_exposures === 0;
+  empty.hidden = !table.hidden;
+}
+
+for (const region of [buttons, chart]) {
+  region.addEventListener('click', event => {
+    const control = event.target.closest('[data-snapshot]');
+    if (control) selectSnapshot(control.dataset.snapshot);
+  });
+}
+
+const formatted = JSON.stringify(fixture, null, 2);
+document.querySelector('#json-output').textContent = formatted;
+document.querySelector('#download').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([formatted + '\n'], {type:'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'exposure-sample.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+selectSnapshot('day_1_with_current_knowledge');
+</script>
+</body>
+</html>
