@@ -1,636 +1,1337 @@
-import base64
-import hmac
+"""In-memory state machine and request pipeline for Exposure Stage 1."""
+from __future__ import annotations
+
+import copy
 import hashlib
+import hmac
 import json
-import os
 import re
-import secrets
-import sqlite3
 import threading
-from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl
 
+import planner
 
-DB_PATH = os.environ.get("EXPOSURE_DB", "/data/exposure.sqlite3")
-EXPORT_FORMAT = "exposure-stage1-v2"
-LEGACY_EXPORT_FORMAT = "exposure-stage1-v1"
-ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
-LOCK = threading.RLock()
+SERVICE_KEY = b"exposure-stage-1-export-integrity-key-4f1c9a7e2b6d"
+EXPORT_FORMAT = "exposure-stage-1-export"
+EXPORT_VERSION = 1
+
+ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+PKG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+DIGITS_RE = re.compile(r"[0-9]+")
+ROLE_NAMES = ("feed", "scanner", "ops")
 
 
 class ApiError(Exception):
-    def __init__(self, status, code, message):
-        self.status, self.code, self.message = status, code, message
+    def __init__(self, status: int, code: str, message: str):
+        self.status = status
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+    def body(self) -> dict:
+        return {"error": {"code": self.code, "message": self.message}}
 
 
-def fail(status, code, message):
-    raise ApiError(status, code, message)
+def error_body(code: str, message: str) -> dict:
+    return {"error": {"code": code, "message": message}}
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def vfail(message: str = "invalid request"):
+    raise ApiError(422, "validation_failed", message)
 
 
-def empty_state():
-    return {"schema": 1, "teams": {}, "deployments": {}, "roles": {}, "token_history": {},
-            "releases": {}, "advisories": {}, "exposures": [], "plans": {},
-            "high_day": 0, "idempotency": {}}
+# --- value validators -------------------------------------------------------
+
+def need_obj(value, name: str = "value") -> dict:
+    if not isinstance(value, dict):
+        vfail(f"{name} must be an object")
+    return value
 
 
-def db_connect():
-    con = sqlite3.connect(DB_PATH, timeout=10)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=FULL")
-    con.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)")
-    con.execute("CREATE TABLE IF NOT EXISTS export_auth (id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL)")
-    con.execute("INSERT OR IGNORE INTO export_auth(id,secret) VALUES(1,?)", (secrets.token_bytes(32),))
-    row = con.execute("SELECT value FROM state WHERE id=1").fetchone()
-    if row is None:
-        con.execute("INSERT INTO state(id,value) VALUES(1,?)", (canonical(empty_state()),))
-        con.commit()
-    else:
-        con.commit()
-    return con
+def need_list(value, name: str = "value") -> list:
+    if not isinstance(value, list):
+        vfail(f"{name} must be a list")
+    return value
 
 
-def load_state(con):
-    return json.loads(con.execute("SELECT value FROM state WHERE id=1").fetchone()[0])
+def need_str(value, name: str = "value") -> str:
+    if not isinstance(value, str):
+        vfail(f"{name} must be a string")
+    return value
 
 
-def save_state(con, state):
-    con.execute("UPDATE state SET value=? WHERE id=1", (canonical(state),))
+def need_nonempty_str(value, name: str = "value") -> str:
+    if not isinstance(value, str) or value == "":
+        vfail(f"{name} must be a non-empty string")
+    return value
 
 
-def export_mac(secret, state):
-    payload = LEGACY_EXPORT_FORMAT.encode() + b"\0" + canonical(state).encode()
-    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+def need_int(value, name: str, lo: int | None = None,
+             hi: int | None = None) -> int:
+    if type(value) is not int:
+        vfail(f"{name} must be an integer")
+    if lo is not None and value < lo:
+        vfail(f"{name} out of range")
+    if hi is not None and value > hi:
+        vfail(f"{name} out of range")
+    return value
 
 
-def stage1_signing_key():
-    path = os.environ.get("EXPOSURE_EXPORT_SIGNING_KEY_FILE")
-    if not path:
-        fail(503, "export_signing_unavailable", "Export signing key is not configured")
-    try:
-        with open(path, "rb") as key_file:
-            key = serialization.load_pem_private_key(key_file.read(), password=None)
-    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
-        fail(503, "export_signing_unavailable", "Export signing key is unavailable")
-    if not isinstance(key, Ed25519PrivateKey):
-        fail(503, "export_signing_unavailable", "Export signing key must be Ed25519")
-    return key
+def need_keys(obj, required, optional=(), name: str = "object") -> None:
+    need_obj(obj, name)
+    keys = set(obj.keys())
+    required_set = set(required)
+    if not required_set <= keys or not keys <= (required_set | set(optional)):
+        vfail(f"unexpected fields in {name}")
 
 
-def stage1_public_key_id(key):
-    public_der = key.public_key().public_bytes(
-        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-    return hashlib.sha256(public_der).hexdigest()
+def v_id(value, name: str = "id") -> str:
+    need_str(value, name)
+    if not ID_RE.fullmatch(value):
+        vfail(f"invalid {name}")
+    return value
 
 
-def stage1_v2_payload(state, state_sha256, signing_key_id):
-    document = {"format": EXPORT_FORMAT, "state": state, "sha256": state_sha256,
-                "signing_key_id": signing_key_id}
-    return b"exposure-stage1-v2\0" + canonical(document).encode("utf-8")
+def v_pkg(value, name: str = "package") -> str:
+    need_str(value, name)
+    if not PKG_RE.fullmatch(value):
+        vfail(f"invalid {name}")
+    return value
 
 
-def stage1_v2_signature(key, state, state_sha256, signing_key_id):
-    return base64.b64encode(key.sign(
-        stage1_v2_payload(state, state_sha256, signing_key_id))).decode("ascii")
+def v_version(value, name: str = "version") -> str:
+    need_str(value, name)
+    if not planner.has_fixed_version(value):
+        vfail(f"invalid {name}")
+    return value
 
 
-def is_int(v):
-    return type(v) is int
+def v_day(value) -> int:
+    return need_int(value, "day", 0)
 
 
-def obj(v):
-    if not isinstance(v, dict):
-        fail(422, "validation_failed", "Body must be a JSON object")
-    return v
+def v_slots(value) -> int:
+    return need_int(value, "slots", 0, 1000)
 
 
-def fields(v, required, optional=()):
-    if not isinstance(v, dict) or set(v) - set(required) - set(optional) or set(required) - set(v):
-        fail(422, "validation_failed", "Body has missing or unknown fields")
+def v_criticality(value) -> int:
+    return need_int(value, "criticality", 1, 5)
 
 
-def string(v, pattern=None, nonempty=False):
-    if not isinstance(v, str) or (nonempty and not v) or (pattern and not pattern.fullmatch(v)):
-        fail(422, "validation_failed", "Invalid string value")
-    return v
-
-
-def integer(v, minimum=0, maximum=None):
-    if not is_int(v) or v < minimum or (maximum is not None and v > maximum):
-        fail(422, "validation_failed", "Invalid integer value")
-    return v
-
-
-def version(v):
-    if not isinstance(v, str) or not VERSION_RE.fullmatch(v):
-        fail(422, "validation_failed", "Invalid version")
-    return tuple(int(x) for x in v.split("."))
-
-
-def package_name(v):
-    return string(v, PACKAGE_RE)
-
-
-def id_value(v):
-    return string(v, ID_RE)
-
-
-def windows(v):
-    if not isinstance(v, list) or not v or any(not is_int(x) or x < 0 or x > 6 for x in v) or len(set(v)) != len(v):
-        fail(422, "validation_failed", "windows must contain distinct days from 0 to 6")
-    return v
-
-
-def parse_ranges(v):
-    if not isinstance(v, list) or not 1 <= len(v) <= 10:
-        fail(422, "validation_failed", "ranges must contain 1 to 10 entries")
+def v_windows(value) -> list[int]:
+    need_list(value, "windows")
+    if not value:
+        vfail("windows must not be empty")
+    seen = set()
     out = []
-    for r in v:
-        fields(r, {"introduced", "fixed"})
-        intro, fixed = r["introduced"], r["fixed"]
+    for one in value:
+        if type(one) is not int or one < 0 or one > 6:
+            vfail("invalid window")
+        if one in seen:
+            vfail("duplicate window")
+        seen.add(one)
+        out.append(one)
+    return out
+
+
+def v_ranges(value) -> list[dict]:
+    need_list(value, "ranges")
+    if not (1 <= len(value) <= 10):
+        vfail("ranges must hold 1 to 10 ranges")
+    out = []
+    for one in value:
+        need_keys(one, ("introduced", "fixed"), name="range")
+        intro = one["introduced"]
+        fixed = one["fixed"]
         if intro is not None:
-            version(intro)
+            v_version(intro, "introduced")
         if fixed is not None:
-            version(fixed)
-        if intro is not None and fixed is not None and version(intro) >= version(fixed):
-            fail(422, "validation_failed", "introduced must be older than fixed")
+            v_version(fixed, "fixed")
+        if intro is not None and fixed is not None:
+            if not planner.parse_version(intro) < planner.parse_version(fixed):
+                vfail("introduced must be older than fixed")
         out.append({"introduced": intro, "fixed": fixed})
     return out
 
 
-def in_ranges(v, ranges):
-    ver = version(v)
-    return any((r["introduced"] is None or ver >= version(r["introduced"])) and
-               (r["fixed"] is None or ver < version(r["fixed"])) for r in ranges)
+def parse_body_object(body_bytes: bytes) -> dict:
+    if not body_bytes:
+        vfail("request body is required")
+    try:
+        text = body_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        vfail("body is not UTF-8")
+
+    def pairs_hook(pairs):
+        keys = [k for k, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise ValueError("duplicate key")
+        return dict(pairs)
+
+    def reject_constant(_text):
+        raise ValueError("invalid constant")
+
+    try:
+        obj = json.loads(text, object_pairs_hook=pairs_hook,
+                         parse_constant=reject_constant)
+    except ValueError:
+        vfail("malformed JSON body")
+    if not isinstance(obj, dict):
+        vfail("body must be a JSON object")
+    return obj
 
 
-def err_body(e):
-    return {"error": {"code": e.code, "message": e.message}}
+def canonical_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True)
 
 
-def current_token_roles(s):
-    mapping = {}
-    for role, token in s["roles"].items():
-        if token is not None:
-            mapping[token] = {"role": role, "team_id": None}
-    for tid, team in s["teams"].items():
-        mapping[team["token"]] = {"role": "team", "team_id": tid}
-    return mapping
+class Service:
+    def __init__(self, store):
+        self.store = store
+        self.lock = threading.RLock()
+        self._clear_state()
+        for event in store.load():
+            self._apply_event(event)
 
+    # --- state -------------------------------------------------------------
 
-def auth(s, headers):
-    h = headers.get("Authorization", "")
-    if not h.startswith("Bearer ") or not h[7:]:
-        fail(401, "unauthenticated", "A valid bearer token is required")
-    caller = current_token_roles(s).get(h[7:])
-    if caller is None:
-        fail(401, "unauthenticated", "A valid bearer token is required")
-    return caller
+    def _clear_state(self) -> None:
+        self.teams: dict[str, str] = {}
+        self.role_tokens: dict[str, str] = {}
+        self.used_tokens: set[str] = set()
+        self.token_index: dict[str, str] = {}
+        self.deployments: dict[str, dict] = {}
+        self.changes: list[dict] = []
+        self.releases: list[dict] = []
+        self.release_set: set[tuple[str, str]] = set()
+        self.releases_by_pkg: dict[str, list[str]] = {}
+        self.advisories: dict[str, dict] = {}
+        self.advisories_by_pkg: dict[str, list[str]] = {}
+        self.scans: list[dict] = []
+        self.token_history: list[dict] = []
+        self.exposures: dict[str, dict[str, dict]] = {}
+        self.plans: list[dict] = []
+        self.plan_days: set[int] = set()
+        self.highest_day = 0
+        self.idem: dict[tuple[str, str], dict] = {}
 
+    def _load_reset(self, reset: dict) -> None:
+        self._clear_state()
+        self.role_tokens = {
+            "feed": reset["feed_token"],
+            "scanner": reset["scanner_token"],
+            "ops": reset["ops_token"],
+        }
+        for role, token in self.role_tokens.items():
+            self.token_index[token] = role
+            self.used_tokens.add(token)
+        for row in reset["teams"]:
+            self.teams[row["team_id"]] = row["token"]
+            self.token_index[row["token"]] = "team:" + row["team_id"]
+            self.used_tokens.add(row["token"])
+        for row in reset["deployments"]:
+            self.deployments[row["deployment_id"]] = {
+                "team_id": row["team_id"],
+                "criticality": row["criticality"],
+                "windows": list(row["windows"]),
+                "packages": {},
+                "last_scan_day": None,
+            }
 
-def allowed(caller, roles):
-    if caller["role"] not in roles:
-        fail(403, "forbidden", "Caller is not allowed to make this request")
+    def _add_release(self, rec: dict) -> None:
+        package, version, day = rec["package"], rec["version"], rec["day"]
+        self.releases.append({"package": package, "version": version, "day": day})
+        self.release_set.add((package, version))
+        versions = self.releases_by_pkg.setdefault(package, [])
+        vt = planner.parse_version(version)
+        index = 0
+        while index < len(versions) and planner.parse_version(versions[index]) < vt:
+            index += 1
+        if index == len(versions) or versions[index] != version:
+            versions.insert(index, version)
 
+    def _add_advisory(self, rec: dict) -> None:
+        record = copy.deepcopy(rec)
+        advisory_id = record["advisory_id"]
+        self.advisories[advisory_id] = record
+        self.advisories_by_pkg.setdefault(record["package"], []).append(advisory_id)
+        package = record["package"]
+        for deployment_id, dep in self.deployments.items():
+            version = dep["packages"].get(package)
+            if version is None:
+                continue
+            if planner.inside(version, record["ranges"]):
+                held = self.exposures.setdefault(deployment_id, {})
+                if advisory_id not in held:
+                    opened = record["published_day"]
+                    held[advisory_id] = {
+                        "package": package,
+                        "version": version,
+                        "opened_day": opened,
+                        "fix_by": planner.fix_by(opened, record["severity"]),
+                    }
 
-def deployment_access(s, caller, did):
-    dep = s["deployments"].get(did)
-    if dep is None or (caller["role"] == "team" and dep["team_id"] != caller["team_id"]):
-        fail(404, "not_found", "Deployment not found")
-    return dep
-
-
-def effective(dep, day):
-    criticality, win = dep["criticality"], dep["windows"]
-    for ch in dep["changes"]:
-        if ch["day"] <= day:
-            if "criticality" in ch:
-                criticality = ch["criticality"]
-            if "windows" in ch:
-                win = ch["windows"]
-    return criticality, win
-
-
-def fix_after(severity):
-    return 7 if severity >= 90 else 30 if severity >= 70 else 90 if severity >= 40 else 180
-
-
-def open_for(s, did, adv, pkg, ver, day):
-    if not in_ranges(ver, adv["ranges"]):
-        return
-    active = next((x for x in reversed(s["exposures"]) if x["deployment_id"] == did and
-                   x["advisory_id"] == adv["advisory_id"] and x["closed_day"] is None), None)
-    if active is None:
-        s["exposures"].append({"deployment_id": did, "advisory_id": adv["advisory_id"],
-            "package": pkg, "version": ver, "opened_day": day,
-            "fix_by": day + fix_after(adv["severity"]), "closed_day": None})
-
-
-def reconcile_deployment(s, dep, day):
-    did = dep["deployment_id"]
-    for exposure in s["exposures"]:
-        if exposure["deployment_id"] == did and exposure["closed_day"] is None:
-            running = dep["packages"].get(exposure["package"])
-            adv = s["advisories"].get(exposure["advisory_id"])
-            if running is None or adv is None or not in_ranges(running, adv["ranges"]):
-                exposure["closed_day"] = day
+    def _apply_scan(self, deployment_id: str, day: int, packages: dict) -> None:
+        dep = self.deployments[deployment_id]
+        dep["packages"] = dict(packages)
+        dep["last_scan_day"] = day
+        self.scans.append({"deployment_id": deployment_id, "day": day,
+                           "packages": dict(packages)})
+        held = self.exposures.get(deployment_id, {})
+        holding: dict[str, tuple[str, str]] = {}
+        for package, version in dep["packages"].items():
+            for advisory_id in self.advisories_by_pkg.get(package, ()):
+                adv = self.advisories[advisory_id]
+                if planner.inside(version, adv["ranges"]):
+                    holding[advisory_id] = (package, version)
+        for advisory_id in list(held.keys()):
+            if advisory_id not in holding:
+                del held[advisory_id]
+        for advisory_id, (package, version) in holding.items():
+            existing = held.get(advisory_id)
+            if existing is not None:
+                existing["package"] = package
+                existing["version"] = version
             else:
-                exposure["version"] = running
-    for package, ver in dep["packages"].items():
-        for adv in s["advisories"].values():
-            if adv["package"] == package:
-                open_for(s, did, adv, package, ver, day)
+                adv = self.advisories[advisory_id]
+                held[advisory_id] = {
+                    "package": package,
+                    "version": version,
+                    "opened_day": day,
+                    "fix_by": planner.fix_by(day, adv["severity"]),
+                }
+        if held:
+            self.exposures[deployment_id] = held
+        elif deployment_id in self.exposures:
+            del self.exposures[deployment_id]
 
+    def _apply_change(self, deployment_id: str, day: int, criticality,
+                      windows) -> None:
+        dep = self.deployments[deployment_id]
+        entry = {"deployment_id": deployment_id, "day": day}
+        if criticality is not None:
+            dep["criticality"] = criticality
+            entry["criticality"] = criticality
+        if windows is not None:
+            dep["windows"] = list(windows)
+            entry["windows"] = list(windows)
+        self.changes.append(entry)
 
-def deployment_json(s, dep):
-    criticality, win = effective(dep, max(s["high_day"], 0))
-    return {"deployment_id": dep["deployment_id"], "team_id": dep["team_id"],
-            "criticality": criticality, "windows": win,
-            "packages": [{"package": p, "version": v} for p, v in sorted(dep["packages"].items())],
-            "last_scan_day": dep["last_scan_day"]}
+    def _apply_token(self, caller_kind: str, target: str, new_token: str,
+                     day: int) -> None:
+        if caller_kind == "role":
+            old = self.role_tokens[target]
+            self.role_tokens[target] = new_token
+            self.token_index.pop(old, None)
+            self.token_index[new_token] = target
+        else:
+            old = self.teams[target]
+            self.teams[target] = new_token
+            self.token_index.pop(old, None)
+            self.token_index[new_token] = "team:" + target
+        self.used_tokens.add(old)
+        self.used_tokens.add(new_token)
+        self.token_history.append({
+            "caller_kind": caller_kind, "target": target, "old_token": old,
+            "new_token": new_token, "day": day,
+        })
 
+    def _load_export_payload(self, payload: dict) -> None:
+        self._clear_state()
+        self.role_tokens = dict(payload["role_tokens"])
+        self.teams = dict(payload["teams"])
+        self.used_tokens = set(payload["used_tokens"])
+        for role, token in self.role_tokens.items():
+            self.token_index[token] = role
+        for team_id, token in self.teams.items():
+            self.token_index[token] = "team:" + team_id
+        self.highest_day = payload["highest_day"]
+        for deployment_id, row in payload["deployments"].items():
+            self.deployments[deployment_id] = {
+                "team_id": row["team_id"],
+                "criticality": row["criticality"],
+                "windows": list(row["windows"]),
+                "packages": dict(row["packages"]),
+                "last_scan_day": row["last_scan_day"],
+            }
+        for rel in payload["releases"]:
+            self._add_release(rel)
+        self.changes = copy.deepcopy(payload["changes"])
+        self.advisories = copy.deepcopy(payload["advisories"])
+        for advisory_id, adv in self.advisories.items():
+            self.advisories_by_pkg.setdefault(adv["package"], []).append(advisory_id)
+        self.scans = copy.deepcopy(payload["scans"])
+        self.token_history = copy.deepcopy(payload["token_history"])
+        for exp in payload["exposures"]:
+            held = self.exposures.setdefault(exp["deployment_id"], {})
+            held[exp["advisory_id"]] = {
+                "package": exp["package"], "version": exp["version"],
+                "opened_day": exp["opened_day"], "fix_by": exp["fix_by"],
+            }
+        for plan in payload["plans"]:
+            record = copy.deepcopy(plan)
+            self.plans.append(record)
+            self.plan_days.add(record["day"])
+        for record in payload["idempotency"]:
+            self.idem[(record["caller"], record["key"])] = copy.deepcopy(record)
 
-def advisory_json(a):
-    return {k: a[k] for k in ("advisory_id", "package", "ranges", "severity", "likelihood", "published_day", "exploited_day")}
+    def _apply_event(self, event: dict) -> None:
+        kind = event["t"]
+        if kind == "reset":
+            self._load_reset(event["reset"])
+        elif kind == "import":
+            self._load_export_payload(event["payload"])
+        elif kind == "release":
+            self._add_release(event["rec"])
+        elif kind == "advisory":
+            self._add_advisory(event["rec"])
+        elif kind == "exploited":
+            self.advisories[event["advisory_id"]]["exploited_day"] = event["day"]
+        elif kind == "scan":
+            self._apply_scan(event["deployment_id"], event["day"], event["packages"])
+        elif kind == "change":
+            self._apply_change(event["deployment_id"], event["day"],
+                               event.get("criticality"), event.get("windows"))
+        elif kind == "token":
+            self._apply_token(event["caller_kind"], event["target"],
+                              event["new_token"], event["day"])
+        elif kind == "plan":
+            record = copy.deepcopy(event["plan"])
+            self.plans.append(record)
+            self.plan_days.add(record["day"])
+        elif kind == "idem":
+            pass
+        else:
+            raise RuntimeError(f"unknown event type {kind!r}")
+        record = event.get("idem")
+        if record is not None:
+            self.idem[(record["caller"], record["key"])] = record
+        accepted = event.get("accept_day")
+        if accepted is not None and accepted > self.highest_day:
+            self.highest_day = accepted
 
+    def _persist(self, event: dict) -> None:
+        self.store.append(event)
+        self._apply_event(event)
 
-def exposure_json(s, x):
-    adv = s["advisories"][x["advisory_id"]]
-    return {"deployment_id": x["deployment_id"], "advisory_id": x["advisory_id"],
-            "package": x["package"], "version": x["version"], "opened_day": x["opened_day"],
-            "fix_by": x["fix_by"], "exploited": adv["exploited_day"] is not None,
-            "overdue": s["high_day"] > x["fix_by"]}
+    # --- request entry -----------------------------------------------------
 
+    def handle(self, method: str, raw_path: str, query_string: str, headers,
+               body_bytes: bytes):
+        with self.lock:
+            try:
+                return self._handle(method, raw_path, query_string, headers,
+                                    body_bytes)
+            except ApiError as error:
+                return error.status, error.body()
 
-def check_day(s, d):
-    integer(d)
-    if d < s["high_day"]:
-        fail(409, "stale_time", "Request day is lower than the highest accepted day")
-
-
-def fingerprint(method, path, body):
-    return hashlib.sha256(canonical([method, path, body]).encode()).hexdigest()
-
-
-def key_value(headers):
-    k = headers.get("Idempotency-Key")
-    if not isinstance(k, str) or not 1 <= len(k) <= 200:
-        fail(422, "validation_failed", "Idempotency-Key must contain 1 to 200 characters")
-    return k
-
-
-def caller_key(c):
-    return c["role"] + (":" + c["team_id"] if c["role"] == "team" else "")
-
-
-def validate_reset(body):
-    fields(body, {"teams", "deployments", "feed_token", "scanner_token", "ops_token"})
-    if not isinstance(body["teams"], list) or not isinstance(body["deployments"], list):
-        fail(422, "validation_failed", "teams and deployments must be lists")
-    s = empty_state()
-    seen_tokens, seen_ids = set(), set()
-    for role in ("feed", "scanner", "ops"):
-        t = string(body[role + "_token"], nonempty=True)
-        if t in seen_tokens:
-            fail(422, "validation_failed", "Tokens must be unique")
-        seen_tokens.add(t); s["roles"][role] = t; s["token_history"][t] = {"role": role, "team_id": None, "day": 0}
-    for team in body["teams"]:
-        fields(team, {"team_id", "token"})
-        tid = id_value(team["team_id"]); token = string(team["token"], nonempty=True)
-        if tid in s["teams"] or token in seen_tokens:
-            fail(422, "validation_failed", "Team ids and tokens must be unique")
-        s["teams"][tid] = {"team_id": tid, "token": token}; seen_tokens.add(token)
-        s["token_history"][token] = {"role": "team", "team_id": tid, "day": 0}
-    for d in body["deployments"]:
-        fields(d, {"deployment_id", "team_id", "criticality", "windows"})
-        did, tid = id_value(d["deployment_id"]), id_value(d["team_id"])
-        if did in s["deployments"] or tid not in s["teams"]:
-            fail(422, "validation_failed", "Deployment ids must be unique and team_id must exist")
-        s["deployments"][did] = {"deployment_id": did, "team_id": tid,
-            "criticality": integer(d["criticality"], 1, 5), "windows": windows(d["windows"]),
-            "packages": {}, "last_scan_day": None, "scans": [], "changes": []}
-    return s
-
-
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, fmt, *args):
-        pass
-
-    def send(self, status, body=None):
-        data = b"" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
-        self.send_response(status)
-        if body is not None:
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if data:
-            self.wfile.write(data)
-
-    def read_body(self):
-        try:
-            n = int(self.headers.get("Content-Length", "0"))
-            if n < 0 or n > 5_000_000:
-                raise ValueError()
-            return obj(json.loads(self.rfile.read(n)))
-        except ApiError:
-            raise
-        except Exception:
-            fail(422, "validation_failed", "Body must be a valid JSON object")
-
-    def do_GET(self):
-        self.handle_request()
-
-    def do_POST(self):
-        self.handle_request()
-
-    def handle_request(self):
-        try:
-            with LOCK:
-                con = db_connect()
-                try:
-                    state = load_state(con)
-                    status, body = self.route(con, state)
-                    self.send(status, body)
-                finally:
-                    con.close()
-        except ApiError as e:
-            self.send(e.status, err_body(e))
-        except Exception:
-            self.send(500, {"error": {"code": "internal_error", "message": "Internal server error"}})
-
-    def route(self, con, s):
-        parsed = urlsplit(self.path)
-        path, method = parsed.path, self.command
-        if method == "GET" and path == "/health":
+    def _handle(self, method: str, raw_path: str, query_string: str, headers,
+                body_bytes: bytes):
+        if method == "GET" and raw_path == "/health":
             return 200, {"status": "ok"}
-        if path == "/_test/reset" and method == "POST":
-            b = self.read_body(); replacement = validate_reset(b)
-            save_state(con, replacement); con.commit(); return 204, None
-        if path == "/_test/export" and method == "GET":
-            raw = canonical(s)
-            state_sha256 = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-            signing_key = stage1_signing_key()
-            signing_key_id = stage1_public_key_id(signing_key)
-            return 200, {"format": EXPORT_FORMAT, "state": s, "sha256": state_sha256,
-                         "signing_key_id": signing_key_id,
-                         "signature": stage1_v2_signature(signing_key, s, state_sha256, signing_key_id)}
-        if path == "/_test/import" and method == "POST":
-            b = self.read_body()
-            if not isinstance(b, dict) or not isinstance(b.get("format"), str):
-                fail(422, "validation_failed", "Invalid export document")
-            if b["format"] == EXPORT_FORMAT:
-                fields(b, {"format", "state", "sha256", "signing_key_id", "signature"})
-                if (not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or
-                        not re.fullmatch(r"[0-9a-f]{64}", b["sha256"]) or
-                        not isinstance(b["signing_key_id"], str) or
-                        not re.fullmatch(r"[0-9a-f]{64}", b["signing_key_id"]) or
-                        not isinstance(b["signature"], str)):
-                    fail(422, "validation_failed", "Invalid export document")
-                signing_key = stage1_signing_key()
-                signing_key_id = stage1_public_key_id(signing_key)
-                try:
-                    signature = base64.b64decode(b["signature"], validate=True)
-                    if b["signing_key_id"] != signing_key_id:
-                        fail(422, "validation_failed", "Invalid export document")
-                    signing_key.public_key().verify(
-                        signature, stage1_v2_payload(b["state"], b["sha256"], b["signing_key_id"]))
-                except (InvalidSignature, ValueError, TypeError):
-                    fail(422, "validation_failed", "Invalid export document")
-            elif b["format"] == LEGACY_EXPORT_FORMAT:
-                fields(b, {"format", "state", "sha256", "hmac"})
-                if not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or not isinstance(b["hmac"], str):
-                    fail(422, "validation_failed", "Invalid export document")
-                secret = con.execute("SELECT secret FROM export_auth WHERE id=1").fetchone()[0]
-                if not hmac.compare_digest(export_mac(secret, b["state"]), b["hmac"]):
-                    fail(422, "validation_failed", "Invalid export document")
+        if raw_path == "/_test/reset":
+            if method != "POST":
+                return 404, error_body("not_found", "not found")
+            return self.handle_reset(body_bytes)
+        if raw_path == "/_test/export":
+            if method != "GET":
+                return 404, error_body("not_found", "not found")
+            return 200, self.export_document()
+        if raw_path == "/_test/import":
+            if method != "POST":
+                return 404, error_body("not_found", "not found")
+            return self.handle_import(body_bytes)
+        if raw_path.startswith("/_test/"):
+            return 404, error_body("not_found", "not found")
+
+        caller = self._authenticate(headers)
+
+        if method == "POST" and raw_path == "/tokens":
+            return self.ep_tokens(caller, raw_path, headers, body_bytes, query_string)
+        if method == "POST" and raw_path == "/releases":
+            return self.ep_releases(caller, raw_path, headers, body_bytes, query_string)
+        if method == "POST" and raw_path == "/advisories":
+            return self.ep_advisories(caller, raw_path, headers, body_bytes, query_string)
+        if method == "POST" and raw_path == "/plans":
+            return self.ep_plans(caller, raw_path, headers, body_bytes, query_string)
+        if method == "GET" and raw_path == "/exposures":
+            return self.ep_list_exposures(caller, query_string)
+        if method == "GET" and raw_path == "/summary":
+            return self.ep_summary(caller, query_string)
+
+        parts = raw_path.split("/")
+        if len(parts) == 3 and parts[0] == "" and parts[1] == "advisories" \
+                and method == "GET":
+            return self.ep_get_advisory(caller, parts[2], query_string)
+        if len(parts) == 4 and parts[0] == "" and parts[1] == "advisories" \
+                and parts[3] == "exploited" and method == "POST":
+            return self.ep_exploited(caller, parts[2], raw_path, headers,
+                                     body_bytes, query_string)
+        if len(parts) == 3 and parts[0] == "" and parts[1] == "deployments" \
+                and method == "GET":
+            return self.ep_get_deployment(caller, parts[2], query_string)
+        if len(parts) == 4 and parts[0] == "" and parts[1] == "deployments" \
+                and parts[3] == "scans" and method == "POST":
+            return self.ep_scan(caller, parts[2], raw_path, headers, body_bytes,
+                                query_string)
+        if len(parts) == 4 and parts[0] == "" and parts[1] == "deployments" \
+                and parts[3] == "changes" and method == "POST":
+            return self.ep_change(caller, parts[2], raw_path, headers,
+                                  body_bytes, query_string)
+        return 404, error_body("not_found", "not found")
+
+    def _authenticate(self, headers) -> str:
+        auth = headers.get("Authorization")
+        if not isinstance(auth, str) or not auth.startswith("Bearer "):
+            raise ApiError(401, "unauthenticated", "missing or invalid token")
+        token = auth[len("Bearer "):]
+        if not token or token not in self.token_index:
+            raise ApiError(401, "unauthenticated", "unknown token")
+        return self.token_index[token]
+
+    @staticmethod
+    def _forbid() -> None:
+        raise ApiError(403, "forbidden", "caller may not make this call")
+
+    @staticmethod
+    def _team_of(caller: str):
+        if caller.startswith("team:"):
+            return caller[len("team:"):]
+        return None
+
+    # --- idempotency helpers ----------------------------------------------
+
+    def _idem_prelude(self, caller: str, path: str, headers, body_bytes: bytes,
+                      validate, query_string: str = ""):
+        if query_string:
+            vfail("unknown query parameter")
+        obj = parse_body_object(body_bytes)
+        canonical = canonical_json(obj)
+        ctx = validate(obj)
+        key = headers.get("Idempotency-Key")
+        if not isinstance(key, str) or not (1 <= len(key) <= 200):
+            vfail("Idempotency-Key header is required (1 to 200 characters)")
+        previous = self.idem.get((caller, key))
+        if previous is not None:
+            if previous["path"] == path and previous["body"] == canonical:
+                return "replay", previous["status"], copy.deepcopy(previous["resp"])
+            raise ApiError(409, "idempotency_key_reuse",
+                           "idempotency key reused with a different request")
+        ctx["key"] = key
+        ctx["canonical"] = canonical
+        ctx["obj"] = obj
+        return "new", ctx
+
+    def _refuse_idem(self, caller: str, path: str, key: str, canonical: str,
+                     status: int, code: str, message: str):
+        body = error_body(code, message)
+        event = {"t": "idem", "idem": {
+            "caller": caller, "key": key, "path": path, "body": canonical,
+            "status": status, "resp": body,
+        }}
+        self._persist(event)
+        return status, copy.deepcopy(body)
+
+    def _commit(self, event: dict, status: int, resp: dict, caller: str,
+                path: str, key: str, canonical: str, day: int):
+        event["idem"] = {
+            "caller": caller, "key": key, "path": path, "body": canonical,
+            "status": status, "resp": resp,
+        }
+        event["accept_day"] = day
+        self._persist(event)
+        return status, copy.deepcopy(resp)
+
+    # --- reset / export / import ------------------------------------------
+
+    def handle_reset(self, body_bytes: bytes):
+        obj = parse_body_object(body_bytes)
+        need_keys(obj, ("teams", "deployments", "feed_token", "scanner_token",
+                        "ops_token"))
+        teams_raw = need_list(obj["teams"], "teams")
+        deployments_raw = need_list(obj["deployments"], "deployments")
+        feed_token = need_nonempty_str(obj["feed_token"], "feed_token")
+        scanner_token = need_nonempty_str(obj["scanner_token"], "scanner_token")
+        ops_token = need_nonempty_str(obj["ops_token"], "ops_token")
+
+        all_tokens: set[str] = set()
+        for token in (feed_token, scanner_token, ops_token):
+            if token in all_tokens:
+                vfail("tokens must be unique")
+            all_tokens.add(token)
+
+        team_ids: set[str] = set()
+        teams: list[dict] = []
+        for row in teams_raw:
+            need_keys(row, ("team_id", "token"), name="team")
+            team_id = v_id(row["team_id"], "team_id")
+            token = need_nonempty_str(row["token"], "token")
+            if team_id in team_ids:
+                vfail("duplicate team_id")
+            if token in all_tokens:
+                vfail("tokens must be unique")
+            team_ids.add(team_id)
+            all_tokens.add(token)
+            teams.append({"team_id": team_id, "token": token})
+
+        deployment_ids: set[str] = set()
+        deployments: list[dict] = []
+        for row in deployments_raw:
+            need_keys(row, ("deployment_id", "team_id", "criticality", "windows"),
+                      name="deployment")
+            deployment_id = v_id(row["deployment_id"], "deployment_id")
+            team_id = v_id(row["team_id"], "team_id")
+            if team_id not in team_ids:
+                vfail("deployment team_id is not a listed team")
+            if deployment_id in deployment_ids:
+                vfail("duplicate deployment_id")
+            criticality = v_criticality(row["criticality"])
+            windows = v_windows(row["windows"])
+            deployment_ids.add(deployment_id)
+            deployments.append({
+                "deployment_id": deployment_id, "team_id": team_id,
+                "criticality": criticality, "windows": windows,
+            })
+
+        normalized = {
+            "teams": teams, "deployments": deployments,
+            "feed_token": feed_token, "scanner_token": scanner_token,
+            "ops_token": ops_token,
+        }
+        event = {"t": "reset", "reset": normalized}
+        self._persist(event)
+        return 204, None
+
+    def export_document(self) -> dict:
+        exposures = []
+        for deployment_id in sorted(self.exposures):
+            held = self.exposures[deployment_id]
+            for advisory_id in sorted(held):
+                exp = held[advisory_id]
+                exposures.append({
+                    "deployment_id": deployment_id,
+                    "advisory_id": advisory_id,
+                    "package": exp["package"], "version": exp["version"],
+                    "opened_day": exp["opened_day"], "fix_by": exp["fix_by"],
+                })
+        idempotency = []
+        for key in sorted(self.idem):
+            rec = self.idem[key]
+            idempotency.append({
+                "caller": rec["caller"], "key": rec["key"],
+                "path": rec["path"], "body": rec["body"],
+                "status": rec["status"], "resp": copy.deepcopy(rec["resp"]),
+            })
+        payload = {
+            "teams": dict(self.teams),
+            "role_tokens": dict(self.role_tokens),
+            "used_tokens": sorted(self.used_tokens),
+            "deployments": {
+                dep_id: {
+                    "team_id": dep["team_id"],
+                    "criticality": dep["criticality"],
+                    "windows": list(dep["windows"]),
+                    "packages": dict(dep["packages"]),
+                    "last_scan_day": dep["last_scan_day"],
+                } for dep_id, dep in self.deployments.items()
+            },
+            "changes": copy.deepcopy(self.changes),
+            "releases": copy.deepcopy(self.releases),
+            "advisories": copy.deepcopy(self.advisories),
+            "scans": copy.deepcopy(self.scans),
+            "token_history": copy.deepcopy(self.token_history),
+            "exposures": exposures,
+            "plans": copy.deepcopy(self.plans),
+            "highest_day": self.highest_day,
+            "idempotency": idempotency,
+        }
+        mac = hmac.new(SERVICE_KEY, canonical_json(payload).encode("utf-8"),
+                       hashlib.sha256).hexdigest()
+        return {"format": EXPORT_FORMAT, "version": EXPORT_VERSION,
+                "payload": payload, "mac": mac}
+
+    def handle_import(self, body_bytes: bytes):
+        obj = parse_body_object(body_bytes)
+        need_keys(obj, ("format", "version", "payload", "mac"))
+        if obj["format"] != EXPORT_FORMAT:
+            vfail("unrecognised export format")
+        if type(obj["version"]) is not int or obj["version"] != EXPORT_VERSION:
+            vfail("unrecognised export version")
+        mac = need_str(obj["mac"], "mac")
+        payload = need_obj(obj["payload"], "payload")
+        expected = hmac.new(SERVICE_KEY, canonical_json(payload).encode("utf-8"),
+                            hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mac, expected):
+            vfail("export integrity check failed")
+        normalized = self._validate_payload(payload)
+        event = {"t": "import", "payload": normalized}
+        self._persist(event)
+        return 204, None
+
+    def _validate_payload(self, p: dict) -> dict:
+        need_keys(p, ("teams", "role_tokens", "used_tokens", "deployments",
+                      "changes", "releases", "advisories", "scans",
+                      "token_history", "exposures", "plans", "highest_day",
+                      "idempotency"), name="payload")
+        highest_day = need_int(p["highest_day"], "highest_day", 0)
+
+        # teams and tokens
+        teams_in = need_obj(p["teams"], "teams")
+        teams: dict[str, str] = {}
+        tokens_seen: set[str] = set()
+        for team_id, token in teams_in.items():
+            v_id(team_id, "team_id")
+            need_nonempty_str(token, "token")
+            if token in tokens_seen:
+                vfail("duplicate token")
+            tokens_seen.add(token)
+            teams[team_id] = token
+        roles_in = need_obj(p["role_tokens"], "role_tokens")
+        need_keys(roles_in, ROLE_NAMES, name="role_tokens")
+        role_tokens = {}
+        for role in ROLE_NAMES:
+            token = need_nonempty_str(roles_in[role], role)
+            if token in tokens_seen:
+                vfail("duplicate token")
+            tokens_seen.add(token)
+            role_tokens[role] = token
+        used_raw = need_list(p["used_tokens"], "used_tokens")
+        used_tokens: list[str] = []
+        used_seen: set[str] = set()
+        for token in used_raw:
+            need_nonempty_str(token, "used_token")
+            if token in used_seen:
+                vfail("duplicate used_token")
+            used_seen.add(token)
+            used_tokens.append(token)
+        if not tokens_seen <= used_seen:
+            vfail("active tokens missing from used_tokens")
+
+        # deployments
+        deployments_in = need_obj(p["deployments"], "deployments")
+        deployments: dict[str, dict] = {}
+        for dep_id, row in deployments_in.items():
+            v_id(dep_id, "deployment_id")
+            need_keys(row, ("team_id", "criticality", "windows", "packages",
+                            "last_scan_day"), name="deployment")
+            team_id = v_id(row["team_id"], "team_id")
+            if team_id not in teams:
+                vfail("deployment references unknown team")
+            criticality = v_criticality(row["criticality"])
+            windows = v_windows(row["windows"])
+            packages_in = need_obj(row["packages"], "packages")
+            packages: dict[str, str] = {}
+            for pkg, ver in packages_in.items():
+                v_pkg(pkg)
+                v_version(ver)
+                packages[pkg] = ver
+            last_scan = row["last_scan_day"]
+            if last_scan is not None:
+                need_int(last_scan, "last_scan_day", 0)
+            elif packages:
+                vfail("packages without a scan")
+            deployments[dep_id] = {
+                "team_id": team_id, "criticality": criticality,
+                "windows": windows, "packages": packages,
+                "last_scan_day": last_scan,
+            }
+
+        # releases
+        releases_raw = need_list(p["releases"], "releases")
+        releases: list[dict] = []
+        release_pairs: set[tuple[str, str]] = set()
+        for row in releases_raw:
+            need_keys(row, ("package", "version", "day"), name="release")
+            package = v_pkg(row["package"])
+            version = v_version(row["version"])
+            day = need_int(row["day"], "day", 0)
+            pair = (package, version)
+            if pair in release_pairs:
+                vfail("duplicate release")
+            release_pairs.add(pair)
+            releases.append({"package": package, "version": version, "day": day})
+
+        # changes
+        changes_raw = need_list(p["changes"], "changes")
+        changes: list[dict] = []
+        for row in changes_raw:
+            need_keys(row, ("deployment_id", "day"), ("criticality", "windows"),
+                      name="change")
+            dep_id = v_id(row["deployment_id"], "deployment_id")
+            if dep_id not in deployments:
+                vfail("change references unknown deployment")
+            day = need_int(row["day"], "day", 0)
+            entry: dict = {"deployment_id": dep_id, "day": day}
+            if "criticality" in row:
+                entry["criticality"] = v_criticality(row["criticality"])
+            if "windows" in row:
+                entry["windows"] = v_windows(row["windows"])
+            if "criticality" not in entry and "windows" not in entry:
+                vfail("change without fields")
+            changes.append(entry)
+
+        # advisories
+        advisories_in = need_obj(p["advisories"], "advisories")
+        advisories: dict[str, dict] = {}
+        for advisory_id, row in advisories_in.items():
+            v_id(advisory_id, "advisory_id")
+            need_keys(row, ("advisory_id", "package", "ranges", "severity",
+                            "likelihood", "published_day", "exploited_day"),
+                      name="advisory")
+            if row["advisory_id"] != advisory_id:
+                vfail("advisory_id mismatch")
+            package = v_pkg(row["package"])
+            ranges = v_ranges(row["ranges"])
+            severity = need_int(row["severity"], "severity", 0, 100)
+            likelihood = need_int(row["likelihood"], "likelihood", 0, 1000)
+            published = need_int(row["published_day"], "published_day", 0)
+            exploited = row["exploited_day"]
+            if exploited is not None:
+                need_int(exploited, "exploited_day", 0)
+            advisories[advisory_id] = {
+                "advisory_id": advisory_id, "package": package,
+                "ranges": ranges, "severity": severity,
+                "likelihood": likelihood, "published_day": published,
+                "exploited_day": exploited,
+            }
+
+        # scans
+        scans_raw = need_list(p["scans"], "scans")
+        scans: list[dict] = []
+        for row in scans_raw:
+            need_keys(row, ("deployment_id", "day", "packages"), name="scan")
+            dep_id = v_id(row["deployment_id"], "deployment_id")
+            if dep_id not in deployments:
+                vfail("scan references unknown deployment")
+            day = need_int(row["day"], "day", 0)
+            packages_in = need_obj(row["packages"], "packages")
+            packages = {}
+            for pkg, ver in packages_in.items():
+                v_pkg(pkg)
+                v_version(ver)
+                packages[pkg] = ver
+            scans.append({"deployment_id": dep_id, "day": day,
+                          "packages": packages})
+
+        # token history
+        tokens_raw = need_list(p["token_history"], "token_history")
+        token_history: list[dict] = []
+        for row in tokens_raw:
+            need_keys(row, ("caller_kind", "target", "old_token", "new_token",
+                            "day"), name="token_history")
+            kind = row["caller_kind"]
+            target = row["target"]
+            day = need_int(row["day"], "day", 0)
+            old_token = need_nonempty_str(row["old_token"], "old_token")
+            new_token = need_nonempty_str(row["new_token"], "new_token")
+            if kind == "role":
+                if target not in ("feed", "scanner"):
+                    vfail("invalid role target")
+            elif kind == "team":
+                v_id(target, "team_id")
+                if target not in teams:
+                    vfail("token history references unknown team")
             else:
-                fail(422, "validation_failed", "Invalid export document")
-            if (not isinstance(b["state"], dict) or not isinstance(b["sha256"], str) or
-                    hashlib.sha256(canonical(b["state"]).encode("utf-8")).hexdigest() != b["sha256"] or
-                    not self.valid_state(b["state"])):
-                fail(422, "validation_failed", "Invalid export document")
-            save_state(con, b["state"]); con.commit(); return 204, None
-        if method not in ("GET", "POST"):
-            fail(404, "not_found", "Route not found")
+                vfail("invalid caller_kind")
+            token_history.append({
+                "caller_kind": kind, "target": target, "old_token": old_token,
+                "new_token": new_token, "day": day,
+            })
 
-        caller = auth(s, self.headers)
-        q = parse_qs(parsed.query, keep_blank_values=True)
-        if path == "/tokens" and method == "POST":
-            allowed(caller, {"ops"}); b = self.read_body()
-            target = self.token_target(b)
-            token = string(b.get("token"), nonempty=True); day = integer(b.get("day"))
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.token_change(st, target, token, day))
-        if path == "/releases" and method == "POST":
-            allowed(caller, {"feed"}); b = self.read_body(); fields(b, {"package", "version", "day"})
-            package_name(b["package"]); version(b["version"]); integer(b["day"])
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.release(st, b))
-        if path == "/advisories" and method == "POST":
-            allowed(caller, {"feed"}); b = self.read_body(); fields(b, {"advisory_id", "package", "ranges", "severity", "likelihood", "day"})
-            id_value(b["advisory_id"]); package_name(b["package"]); parse_ranges(b["ranges"])
-            integer(b["severity"], 0, 100); integer(b["likelihood"], 0, 1000); integer(b["day"])
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.advisory(st, b))
-        m = re.fullmatch(r"/advisories/([^/]+)/exploited", path)
-        if m and method == "POST":
-            allowed(caller, {"feed"}); aid = m.group(1)
-            if aid not in s["advisories"]: fail(404, "not_found", "Advisory not found")
-            b = self.read_body(); fields(b, {"day"}); integer(b["day"])
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.exploit(st, aid, b["day"]))
-        m = re.fullmatch(r"/advisories/([^/]+)", path)
-        if m and method == "GET":
-            allowed(caller, {"ops"}); aid = m.group(1)
-            a = s["advisories"].get(aid)
-            if a is None: fail(404, "not_found", "Advisory not found")
-            return 200, {"advisory": advisory_json(a)}
-        m = re.fullmatch(r"/deployments/([^/]+)/scans", path)
-        if m and method == "POST":
-            allowed(caller, {"scanner"}); did = m.group(1)
-            if did not in s["deployments"]: fail(404, "not_found", "Deployment not found")
-            b = self.read_body(); fields(b, {"day", "packages"}); integer(b["day"])
-            if not isinstance(b["packages"], list): fail(422, "validation_failed", "packages must be a list")
-            pack = {}
-            for p in b["packages"]:
-                fields(p, {"package", "version"}); name = package_name(p["package"]); version(p["version"])
-                if name in pack: fail(422, "validation_failed", "Duplicate package")
-                pack[name] = p["version"]
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.scan(st, did, pack, b["day"]))
-        m = re.fullmatch(r"/deployments/([^/]+)/changes", path)
-        if m and method == "POST":
-            allowed(caller, {"ops"}); did = m.group(1)
-            if did not in s["deployments"]: fail(404, "not_found", "Deployment not found")
-            b = self.read_body()
-            if not isinstance(b, dict) or set(b) - {"day", "criticality", "windows"} or "day" not in b or not ({"criticality", "windows"} & set(b)):
-                fail(422, "validation_failed", "Invalid deployment change")
-            integer(b["day"])
-            if "criticality" in b: integer(b["criticality"], 1, 5)
-            if "windows" in b: windows(b["windows"])
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.change(st, did, b))
-        m = re.fullmatch(r"/deployments/([^/]+)", path)
-        if m and method == "GET":
-            did = m.group(1); allowed(caller, {"team", "ops"}); dep = deployment_access(s, caller, did)
-            return 200, {"deployment": deployment_json(s, dep)}
-        if path == "/exposures" and method == "GET":
-            allowed(caller, {"team", "ops"})
-            dids = q.get("deployment_id")
-            if dids:
-                did = dids[0]
-                if did not in s["deployments"] or (caller["role"] == "team" and s["deployments"][did]["team_id"] != caller["team_id"]):
-                    fail(404, "not_found", "Deployment not found")
-            try: limit = int(q.get("limit", ["100"])[0])
-            except Exception: fail(422, "validation_failed", "Invalid limit")
-            if not 1 <= limit <= 500: fail(422, "validation_failed", "Invalid limit")
-            after = q.get("after", [None])[0]
-            if after is not None and (after.count("/") != 1 or not all(ID_RE.fullmatch(x) for x in after.split("/"))):
-                fail(422, "validation_failed", "Invalid after cursor")
-            items = [x for x in s["exposures"] if x["closed_day"] is None and
-                     (not dids or x["deployment_id"] == dids[0]) and
-                     (caller["role"] != "team" or s["deployments"][x["deployment_id"]]["team_id"] == caller["team_id"])]
-            items.sort(key=lambda x: (x["deployment_id"], x["advisory_id"]))
-            if after is not None:
-                a, b = after.split("/"); items = [x for x in items if (x["deployment_id"], x["advisory_id"]) > (a, b)]
-            page = items[:limit]
-            return 200, {"exposures": [exposure_json(s, x) for x in page], "has_more": len(items) > limit}
-        if path == "/summary" and method == "GET":
-            allowed(caller, {"ops"}); opens = [x for x in s["exposures"] if x["closed_day"] is None]
-            risk = 0; overdue = exploited = 0
-            for x in opens:
-                adv = s["advisories"][x["advisory_id"]]; dep = s["deployments"][x["deployment_id"]]
-                crit, _ = effective(dep, s["high_day"]); isex = adv["exploited_day"] is not None
-                od = s["high_day"] > x["fix_by"]
-                exploited += int(isex); overdue += int(od)
-                risk += crit * adv["severity"] * (10 if adv["exploited_day"] is not None and adv["exploited_day"] <= s["high_day"] else 1) * (5 if od else 1)
-            return 200, {"day": s["high_day"], "open_exposures": len(opens), "overdue": overdue,
-                         "exploited_open": exploited, "risk": risk}
-        if path == "/plans" and method == "POST":
-            allowed(caller, {"ops"}); b = self.read_body(); fields(b, {"day", "slots"})
-            integer(b["day"]); integer(b["slots"], 0, 1000)
-            return self.mutate(con, s, caller, method, path, b, lambda st: self.plan(st, b["day"], b["slots"]))
-        fail(404, "not_found", "Route not found")
+        # exposures
+        exposures_raw = need_list(p["exposures"], "exposures")
+        exposures: list[dict] = []
+        exposure_pairs: set[tuple[str, str]] = set()
+        for row in exposures_raw:
+            need_keys(row, ("deployment_id", "advisory_id", "package", "version",
+                            "opened_day", "fix_by"), name="exposure")
+            dep_id = v_id(row["deployment_id"], "deployment_id")
+            advisory_id = v_id(row["advisory_id"], "advisory_id")
+            if dep_id not in deployments:
+                vfail("exposure references unknown deployment")
+            if advisory_id not in advisories:
+                vfail("exposure references unknown advisory")
+            package = v_pkg(row["package"])
+            if package != advisories[advisory_id]["package"]:
+                vfail("exposure package mismatch")
+            version = v_version(row["version"])
+            opened = need_int(row["opened_day"], "opened_day", 0)
+            due = need_int(row["fix_by"], "fix_by", 0)
+            pair = (dep_id, advisory_id)
+            if pair in exposure_pairs:
+                vfail("duplicate exposure")
+            exposure_pairs.add(pair)
+            exposures.append({
+                "deployment_id": dep_id, "advisory_id": advisory_id,
+                "package": package, "version": version, "opened_day": opened,
+                "fix_by": due,
+            })
 
-    def mutate(self, con, s, caller, method, path, body, operation):
-        key = key_value(self.headers); scoped = caller_key(caller) + "\0" + key
-        fp = fingerprint(method, path, body); previous = s["idempotency"].get(scoped)
-        if previous:
-            if previous["fingerprint"] != fp: fail(409, "idempotency_key_reuse", "Idempotency key was used for another request")
-            return previous["status"], previous["body"]
-        try:
-            status, result = operation(s)
-        except ApiError as e:
-            s["idempotency"][scoped] = {"fingerprint": fp, "status": e.status, "body": err_body(e)}
-            save_state(con, s); con.commit(); raise
-        s["idempotency"][scoped] = {"fingerprint": fp, "status": status, "body": result}
-        save_state(con, s); con.commit()
-        return status, result
+        # plans
+        plans_raw = need_list(p["plans"], "plans")
+        plans: list[dict] = []
+        plan_days: set[int] = set()
+        for row in plans_raw:
+            need_keys(row, ("day", "slots", "upgrades"), name="plan")
+            day = need_int(row["day"], "day", 0)
+            slots = v_slots(row["slots"])
+            if day in plan_days:
+                vfail("duplicate plan day")
+            plan_days.add(day)
+            upgrades_raw = need_list(row["upgrades"], "upgrades")
+            upgrades = []
+            for upgrade in upgrades_raw:
+                need_keys(upgrade, ("deployment_id", "package", "version"),
+                          name="upgrade")
+                dep_id = v_id(upgrade["deployment_id"], "deployment_id")
+                if dep_id not in deployments:
+                    vfail("upgrade references unknown deployment")
+                package = v_pkg(upgrade["package"])
+                version = v_version(upgrade["version"])
+                upgrades.append({"deployment_id": dep_id, "package": package,
+                                 "version": version})
+            plans.append({"day": day, "slots": slots, "upgrades": upgrades})
 
-    def release(self, s, b):
-        check_day(s, b["day"]); versions = s["releases"].setdefault(b["package"], {})
-        if b["version"] in versions: fail(409, "already_released", "Release already exists")
-        versions[b["version"]] = b["day"]; s["high_day"] = max(s["high_day"], b["day"])
-        return 201, {"release": {"package": b["package"], "version": b["version"], "day": b["day"]}}
+        # idempotency records
+        idem_raw = need_list(p["idempotency"], "idempotency")
+        idempotency: list[dict] = []
+        idem_seen: set[tuple[str, str]] = set()
+        for row in idem_raw:
+            need_keys(row, ("caller", "key", "path", "body", "status", "resp"),
+                      name="idempotency record")
+            caller = need_nonempty_str(row["caller"], "caller")
+            key = row["key"]
+            if not isinstance(key, str) or not (1 <= len(key) <= 200):
+                vfail("invalid idempotency key")
+            path = need_nonempty_str(row["path"], "path")
+            if not path.startswith("/"):
+                vfail("invalid path")
+            body = need_str(row["body"], "body")
+            status = need_int(row["status"], "status", 100, 599)
+            resp = need_obj(row["resp"], "resp")
+            pair = (caller, key)
+            if pair in idem_seen:
+                vfail("duplicate idempotency record")
+            idem_seen.add(pair)
+            idempotency.append({
+                "caller": caller, "key": key, "path": path, "body": body,
+                "status": status, "resp": copy.deepcopy(resp),
+            })
 
-    def advisory(self, s, b):
-        check_day(s, b["day"])
-        if b["advisory_id"] in s["advisories"]: fail(409, "already_exists", "Advisory already exists")
-        a = {"advisory_id": b["advisory_id"], "package": b["package"], "ranges": b["ranges"],
-             "severity": b["severity"], "likelihood": b["likelihood"], "published_day": b["day"], "exploited_day": None}
-        s["advisories"][a["advisory_id"]] = a
-        for dep in s["deployments"].values():
-            if a["package"] in dep["packages"]: open_for(s, dep["deployment_id"], a, a["package"], dep["packages"][a["package"]], b["day"])
-        s["high_day"] = max(s["high_day"], b["day"])
-        return 201, {"advisory": advisory_json(a)}
+        return copy.deepcopy({
+            "teams": teams, "role_tokens": role_tokens,
+            "used_tokens": used_tokens, "deployments": deployments,
+            "changes": changes, "releases": releases,
+            "advisories": advisories, "scans": scans,
+            "token_history": token_history, "exposures": exposures,
+            "plans": plans, "highest_day": p["highest_day"],
+            "idempotency": idempotency,
+        })
 
-    def exploit(self, s, aid, day):
-        check_day(s, day); a = s["advisories"][aid]
-        if a["exploited_day"] is not None: fail(409, "already_exploited", "Advisory already exploited")
-        a["exploited_day"] = day; s["high_day"] = max(s["high_day"], day)
-        return 200, {"advisory": advisory_json(a)}
+    # --- endpoints ---------------------------------------------------------
 
-    def scan(self, s, did, packages, day):
-        check_day(s, day)
-        for p, v in packages.items():
-            if v not in s["releases"].get(p, {}): fail(409, "unknown_release", "Package version has not been released")
-        dep = s["deployments"][did]; dep["packages"] = packages; dep["last_scan_day"] = day
-        dep["scans"].append({"day": day, "packages": dict(sorted(packages.items()))})
-        s["high_day"] = max(s["high_day"], day); reconcile_deployment(s, dep, day)
-        return 200, {"deployment": deployment_json(s, dep)}
+    def ep_tokens(self, caller: str, path: str, headers, body_bytes: bytes,
+                  query_string: str = ""):
+        if caller != "ops":
+            self._forbid()
 
-    def change(self, s, did, b):
-        check_day(s, b["day"]); dep = s["deployments"][did]
-        dep["changes"].append({k: b[k] for k in b}); s["high_day"] = max(s["high_day"], b["day"])
-        return 200, {"deployment": deployment_json(s, dep)}
+        def validate(obj):
+            keys = set(obj.keys())
+            if "role" in keys:
+                need_keys(obj, ("token", "day", "role"))
+                role = obj["role"]
+                if role not in ("feed", "scanner"):
+                    vfail("role must be feed or scanner")
+                kind, target = "role", role
+            elif "team_id" in keys:
+                need_keys(obj, ("token", "day", "team_id"))
+                kind, target = "team", v_id(obj["team_id"], "team_id")
+            else:
+                vfail("body must name role or team_id")
+            token = need_nonempty_str(obj["token"], "token")
+            day = v_day(obj["day"])
+            return {"token": token, "day": day, "kind": kind, "target": target}
 
-    def token_target(self, b):
-        if not isinstance(b, dict) or set(b) - {"team_id", "role", "token", "day"} or not {"token", "day"} <= set(b):
-            fail(422, "validation_failed", "Invalid token change")
-        if ("team_id" in b) == ("role" in b): fail(422, "validation_failed", "Specify exactly one of team_id or role")
-        if "team_id" in b: return ("team", id_value(b["team_id"]))
-        role = string(b["role"])
-        if role not in ("feed", "scanner"): fail(422, "validation_failed", "role must be feed or scanner")
-        return (role, None)
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        kind, target, token = ctx["kind"], ctx["target"], ctx["token"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        if kind == "team" and target not in self.teams:
+            return self._refuse_idem(caller, path, key, canonical, 404,
+                                     "not_found", "unknown team")
+        if token in self.used_tokens:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "token_taken", "token has already been used")
+        if kind == "role":
+            resp = {"token": {"role": target, "day": day}}
+        else:
+            resp = {"token": {"team_id": target, "day": day}}
+        event = {"t": "token", "caller_kind": kind, "target": target,
+                 "new_token": token, "day": day}
+        return self._commit(event, 200, resp, caller, path, key, canonical, day)
 
-    def token_change(self, s, target, token, day):
-        check_day(s, day); role, tid = target
-        if tid is not None and tid not in s["teams"]: fail(404, "not_found", "Team not found")
-        if token in s["token_history"]: fail(409, "token_taken", "Token has already been held")
-        if role == "team": s["teams"][tid]["token"] = token
-        else: s["roles"][role] = token
-        s["token_history"][token] = {"role": role, "team_id": tid, "day": day}
-        s["high_day"] = max(s["high_day"], day)
-        response = {"role": role, "day": day} if role != "team" else {"team_id": tid, "day": day}
-        return 200, {"token": response}
+    def ep_releases(self, caller: str, path: str, headers, body_bytes: bytes,
+                    query_string: str = ""):
+        if caller != "feed":
+            self._forbid()
 
-    def plan(self, s, day, slots):
-        check_day(s, day)
-        if str(day) in s["plans"]: fail(409, "already_planned", "A plan already exists for this day")
-        candidates = []
-        for x in s["exposures"]:
-            if x["closed_day"] is not None: continue
-            dep = s["deployments"][x["deployment_id"]]; adv = s["advisories"][x["advisory_id"]]
-            crit, win = effective(dep, day)
-            if day % 7 not in win: continue
-            current = dep["packages"].get(x["package"])
-            if current is None: continue
-            choices = [v for v in s["releases"].get(x["package"], {}) if version(v) > version(current) and not in_ranges(v, adv["ranges"])]
-            if not choices: continue
-            weight = crit * adv["severity"] * (10 if adv["exploited_day"] is not None and adv["exploited_day"] <= day else 1) * (5 if day > x["fix_by"] else 1)
-            candidates.append(( -weight, x["deployment_id"], x["advisory_id"], x["package"], min(choices, key=version), current))
-        candidates.sort(key=lambda c: (c[0], c[1], c[2]))
-        chosen, seen = [], set()
-        for _, did, aid, pkg, ver, current in candidates:
-            ident = (did, pkg)
-            if ident in seen: continue
-            if len(chosen) >= slots: break
-            chosen.append({"deployment_id": did, "package": pkg, "version": ver}); seen.add(ident)
-        s["plans"][str(day)] = {"day": day, "slots": slots, "upgrades": chosen}
-        s["high_day"] = max(s["high_day"], day)
-        return 201, {"plan": s["plans"][str(day)]}
+        def validate(obj):
+            need_keys(obj, ("package", "version", "day"))
+            package = v_pkg(obj["package"])
+            version = v_version(obj["version"])
+            day = v_day(obj["day"])
+            return {"package": package, "version": version, "day": day}
 
-    def valid_state(self, s):
-        try:
-            return (set(s) == set(empty_state()) and s["schema"] == 1 and isinstance(s["teams"], dict) and
-                    isinstance(s["deployments"], dict) and isinstance(s["roles"], dict) and
-                    isinstance(s["token_history"], dict) and isinstance(s["releases"], dict) and
-                    isinstance(s["advisories"], dict) and isinstance(s["exposures"], list) and
-                    isinstance(s["plans"], dict) and is_int(s["high_day"]) and isinstance(s["idempotency"], dict))
-        except Exception:
-            return False
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        package, version = ctx["package"], ctx["version"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        if (package, version) in self.release_set:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "already_released",
+                                     "package version is already released")
+        rec = {"package": package, "version": version, "day": day}
+        resp = {"release": dict(rec)}
+        event = {"t": "release", "rec": rec}
+        return self._commit(event, 201, resp, caller, path, key, canonical, day)
 
+    def ep_advisories(self, caller: str, path: str, headers, body_bytes: bytes,
+                      query_string: str = ""):
+        if caller != "feed":
+            self._forbid()
 
-def main():
-    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-    con = db_connect(); con.close()
-    port = int(os.environ.get("PORT", "8080"))
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        def validate(obj):
+            need_keys(obj, ("advisory_id", "package", "ranges", "severity",
+                            "likelihood", "day"))
+            return {
+                "advisory_id": v_id(obj["advisory_id"], "advisory_id"),
+                "package": v_pkg(obj["package"]),
+                "ranges": v_ranges(obj["ranges"]),
+                "severity": need_int(obj["severity"], "severity", 0, 100),
+                "likelihood": need_int(obj["likelihood"], "likelihood", 0, 1000),
+                "day": v_day(obj["day"]),
+            }
 
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        advisory_id = ctx["advisory_id"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        if advisory_id in self.advisories:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "already_exists", "advisory already exists")
+        rec = {
+            "advisory_id": advisory_id, "package": ctx["package"],
+            "ranges": ctx["ranges"], "severity": ctx["severity"],
+            "likelihood": ctx["likelihood"], "published_day": day,
+            "exploited_day": None,
+        }
+        resp = {"advisory": copy.deepcopy(rec)}
+        event = {"t": "advisory", "rec": rec}
+        return self._commit(event, 201, resp, caller, path, key, canonical, day)
 
-if __name__ == "__main__":
-    main()
+    def ep_get_advisory(self, caller: str, advisory_id: str,
+                        query_string: str = ""):
+        if caller != "ops":
+            self._forbid()
+        record = self.advisories.get(advisory_id)
+        if record is None:
+            return 404, error_body("not_found", "unknown advisory")
+        if query_string:
+            vfail("unknown query parameter")
+        return 200, {"advisory": copy.deepcopy(record)}
+
+    def ep_exploited(self, caller: str, advisory_id: str, path: str, headers,
+                     body_bytes: bytes, query_string: str = ""):
+        if caller != "feed":
+            self._forbid()
+        record = self.advisories.get(advisory_id)
+        if record is None:
+            return 404, error_body("not_found", "unknown advisory")
+
+        def validate(obj):
+            need_keys(obj, ("day",))
+            return {"day": v_day(obj["day"])}
+
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        if record["exploited_day"] is not None:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "already_exploited",
+                                     "advisory is already exploited")
+        updated = copy.deepcopy(record)
+        updated["exploited_day"] = day
+        resp = {"advisory": updated}
+        event = {"t": "exploited", "advisory_id": advisory_id, "day": day}
+        return self._commit(event, 200, resp, caller, path, key, canonical, day)
+
+    def _deployment_view(self, dep_id: str, dep: dict, criticality=None,
+                         windows=None, packages=None, last_scan_day="__keep__"):
+        packages = dep["packages"] if packages is None else packages
+        last_scan = dep["last_scan_day"] if last_scan_day == "__keep__" else last_scan_day
+        return {
+            "deployment_id": dep_id,
+            "team_id": dep["team_id"],
+            "criticality": dep["criticality"] if criticality is None else criticality,
+            "windows": list(dep["windows"] if windows is None else windows),
+            "packages": [{"package": name, "version": packages[name]}
+                         for name in sorted(packages)],
+            "last_scan_day": last_scan,
+        }
+
+    def ep_get_deployment(self, caller: str, deployment_id: str,
+                          query_string: str = ""):
+        team = self._team_of(caller)
+        if caller != "ops" and team is None:
+            self._forbid()
+        dep = self.deployments.get(deployment_id)
+        if dep is None:
+            return 404, error_body("not_found", "unknown deployment")
+        if team is not None and dep["team_id"] != team:
+            return 404, error_body("not_found", "unknown deployment")
+        if query_string:
+            vfail("unknown query parameter")
+        return 200, {"deployment": self._deployment_view(deployment_id, dep)}
+
+    def ep_scan(self, caller: str, deployment_id: str, path: str, headers,
+                body_bytes: bytes, query_string: str = ""):
+        if caller != "scanner":
+            self._forbid()
+        dep = self.deployments.get(deployment_id)
+        if dep is None:
+            return 404, error_body("not_found", "unknown deployment")
+
+        def validate(obj):
+            need_keys(obj, ("day", "packages"))
+            day = v_day(obj["day"])
+            packages = need_list(obj["packages"], "packages")
+            new_packages: dict[str, str] = {}
+            for row in packages:
+                need_keys(row, ("package", "version"), name="package")
+                package = v_pkg(row["package"])
+                version = v_version(row["version"])
+                if package in new_packages:
+                    vfail("package listed twice")
+                new_packages[package] = version
+            return {"day": day, "packages": new_packages}
+
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        new_packages = ctx["packages"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        for package, version in new_packages.items():
+            if (package, version) not in self.release_set:
+                return self._refuse_idem(caller, path, key, canonical, 409,
+                                         "unknown_release",
+                                         "scan names an unreleased package version")
+        view = self._deployment_view(deployment_id, dep, packages=new_packages,
+                                     last_scan_day=day)
+        resp = {"deployment": view}
+        event = {"t": "scan", "deployment_id": deployment_id, "day": day,
+                 "packages": dict(new_packages)}
+        return self._commit(event, 200, resp, caller, path, key, canonical, day)
+
+    def ep_change(self, caller: str, deployment_id: str, path: str, headers,
+                  body_bytes: bytes, query_string: str = ""):
+        if caller != "ops":
+            self._forbid()
+        dep = self.deployments.get(deployment_id)
+        if dep is None:
+            return 404, error_body("not_found", "unknown deployment")
+
+        def validate(obj):
+            need_keys(obj, ("day",), ("criticality", "windows"))
+            day = v_day(obj["day"])
+            if "criticality" not in obj and "windows" not in obj:
+                vfail("a change needs criticality or windows")
+            out = {"day": day}
+            if "criticality" in obj:
+                out["criticality"] = v_criticality(obj["criticality"])
+            if "windows" in obj:
+                out["windows"] = v_windows(obj["windows"])
+            return out
+
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        criticality = ctx.get("criticality")
+        windows = ctx.get("windows")
+        view = self._deployment_view(deployment_id, dep, criticality=criticality,
+                                     windows=windows)
+        resp = {"deployment": view}
+        event = {"t": "change", "deployment_id": deployment_id, "day": day}
+        if criticality is not None:
+            event["criticality"] = criticality
+        if windows is not None:
+            event["windows"] = windows
+        return self._commit(event, 200, resp, caller, path, key, canonical, day)
+
+    def ep_list_exposures(self, caller: str, query_string: str):
+        team = self._team_of(caller)
+        if caller != "ops" and team is None:
+            self._forbid()
+        pairs = parse_qsl(query_string, keep_blank_values=True)
+        params: dict[str, str] = {}
+        for name, value in pairs:
+            if name not in ("deployment_id", "limit", "after"):
+                vfail(f"unknown query parameter {name}")
+            if name in params:
+                vfail(f"duplicate query parameter {name}")
+            params[name] = value
+        deployment_filter = None
+        if "deployment_id" in params:
+            deployment_filter = v_id(params["deployment_id"], "deployment_id")
+        limit = 100
+        if "limit" in params:
+            raw = params["limit"]
+            if not DIGITS_RE.fullmatch(raw) or len(raw) > 9:
+                vfail("limit must be an integer from 1 to 500")
+            limit = int(raw)
+            if not (1 <= limit <= 500):
+                vfail("limit must be an integer from 1 to 500")
+        after = None
+        if "after" in params:
+            raw = params["after"]
+            parts = raw.split("/")
+            if len(parts) != 2 or not ID_RE.fullmatch(parts[0]) or \
+                    not ID_RE.fullmatch(parts[1]):
+                vfail("after must be <deployment_id>/<advisory_id>")
+            after = (parts[0], parts[1])
+
+        if deployment_filter is not None:
+            dep = self.deployments.get(deployment_filter)
+            if dep is None:
+                return 404, error_body("not_found", "unknown deployment")
+            if team is not None and dep["team_id"] != team:
+                return 404, error_body("not_found", "unknown deployment")
+
+        rows = []
+        for deployment_id, held in self.exposures.items():
+            if deployment_filter is not None and deployment_id != deployment_filter:
+                continue
+            dep = self.deployments.get(deployment_id)
+            if dep is None:
+                continue
+            if team is not None and dep["team_id"] != team:
+                continue
+            for advisory_id, exp in held.items():
+                rows.append((deployment_id, advisory_id, exp))
+        rows.sort(key=lambda row: (row[0], row[1]))
+        if after is not None:
+            rows = [row for row in rows if (row[0], row[1]) > after]
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        result = []
+        for deployment_id, advisory_id, exp in page:
+            adv = self.advisories[advisory_id]
+            result.append({
+                "deployment_id": deployment_id,
+                "advisory_id": advisory_id,
+                "package": exp["package"],
+                "version": exp["version"],
+                "opened_day": exp["opened_day"],
+                "fix_by": exp["fix_by"],
+                "exploited": adv["exploited_day"] is not None,
+                "overdue": self.highest_day > exp["fix_by"],
+            })
+        return 200, {"exposures": result, "has_more": has_more}
+
+    def ep_plans(self, caller: str, path: str, headers, body_bytes: bytes,
+                 query_string: str = ""):
+        if caller != "ops":
+            self._forbid()
+
+        def validate(obj):
+            need_keys(obj, ("day", "slots"))
+            return {"day": v_day(obj["day"]), "slots": v_slots(obj["slots"])}
+
+        result = self._idem_prelude(caller, path, headers, body_bytes, validate,
+                                    query_string)
+        if result[0] == "replay":
+            return result[1], result[2]
+        ctx = result[1]
+        day, key, canonical = ctx["day"], ctx["key"], ctx["canonical"]
+        slots = ctx["slots"]
+        if day < self.highest_day:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "stale_time",
+                                     "day is lower than the highest accepted day")
+        if day in self.plan_days:
+            return self._refuse_idem(caller, path, key, canonical, 409,
+                                     "already_planned",
+                                     "a plan already exists for that day")
+        upgrades = planner.build_plan(day, slots, self.deployments,
+                                      self.exposures, self.advisories,
+                                      self.releases_by_pkg)
+        plan = {"day": day, "slots": slots, "upgrades": upgrades}
+        resp = {"plan": plan}
+        event = {"t": "plan", "plan": plan}
+        return self._commit(event, 201, resp, caller, path, key, canonical, day)
+
+    def ep_summary(self, caller: str, query_string: str = ""):
+        if caller != "ops":
+            self._forbid()
+        if query_string:
+            vfail("unknown query parameter")
+        day = self.highest_day
+        open_count = overdue = exploited_open = risk = 0
+        for deployment_id, held in self.exposures.items():
+            dep = self.deployments.get(deployment_id)
+            if dep is None:
+                continue
+            for advisory_id, exp in held.items():
+                adv = self.advisories.get(advisory_id)
+                if adv is None:
+                    continue
+                open_count += 1
+                if day > exp["fix_by"]:
+                    overdue += 1
+                if adv["exploited_day"] is not None:
+                    exploited_open += 1
+                risk += planner.weight(dep["criticality"], adv["severity"],
+                                       adv["exploited_day"], day, exp["fix_by"])
+        return 200, {"day": day, "open_exposures": open_count, "overdue": overdue,
+                     "exploited_open": exploited_open, "risk": risk}
