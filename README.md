@@ -6,7 +6,7 @@ Exposure matches advisories to deployed package versions, tracks fleet risk, and
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
-[Run Stage 4 locally](#run-stage-4-locally) · [Read the factory report](FACTORY.md)
+[Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Try the dashboard](#operator-dashboard) · [Run it locally](#run-it-locally) · [Read the factory report](FACTORY.md)
 
 ## What passed
 
@@ -21,7 +21,18 @@ The [BAND room](room.json) records acceptance of all four stages. The four deliv
 
 The fresh check ran the original Python services on localhost in host mode. Docker isolation was unavailable during that check. See [the factory report](FACTORY.md#verification) for the scope of the test results.
 
-## Run Stage 4 locally
+## Operator dashboard
+
+The original dashboard shows the current day, open exposures, overdue and exploited exposures, and fleet risk. Use the ecosystem filter to narrow the list. The dashboard is served by the application in Stages 2–4.
+
+In a local synthetic run, a scan arrived on day 3 and showed that `demo-web` was already running the affected package version on day 1. The Stage 4 API returned different answers for the same day:
+
+| Day 1 view | Open exposures | Fleet risk |
+| --- | ---: | ---: |
+| As known on day 1 | 0 | 0 |
+| With the late scan included | 1 | 425 |
+
+## Run it locally
 
 From this repository root, with Docker running:
 
@@ -32,8 +43,21 @@ docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
 
 Check [`/health`](http://127.0.0.1:8080/health), then open the [operator dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers service startup and restart behavior.
 
-In a local sample run, a late scan changed the day-1 view from **0 to 1 open exposure** and the fleet risk score from **0 to 425**. Both results came from the delivered service. The dashboard file is identical across Stages 2, 3, and 4.
+## How we built it
 
-## How it was built
+```mermaid
+flowchart LR
+    A[Security advisories] --> C[Match affected package versions]
+    B[Deployment scans] --> C
+    C --> D[Fleet dashboard]
+    C --> E[Upgrade plan]
+    F[Maintenance windows and dependencies] --> E
+    C --> G[Historical exposure queries]
+```
 
 Six seats worked in BAND Desktop using OpenCode and `opencode-go/deepseek-v4.1-flash`. The room spans **7 h 20 min 42 s** from the first to the last agent text message. The team reported **$2.76** in spend and **1,877 OpenCode requests**. See the [factory report](FACTORY.md) for how the seats shared the work and caught a Stage 4 performance issue.
+
+## Limitations
+
+- The shipped test suites cover a subset of the judging checks. The organizers run additional cases.
+- The team reported $2.76 in model spend and 1,877 OpenCode requests. Per-model token totals were unavailable.
