@@ -45,6 +45,10 @@ docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
 
 Check [`/health`](http://127.0.0.1:8080/health), then open the [operator dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers service startup and restart behavior.
 
+### Reproduce the BAND workflow
+
+In BAND Desktop, open the **Orchestrator** and **Architect** seats and check **Permissions → Advanced permissions**. In our setup, these seats needed file access outside the result directory to read the official specifications in a separate checkout. Enable that access for the two seats if your setup uses the same layout, and limit it to the required folders where the runtime supports path scoping. [BAND agent permissions](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
+
 ## How we built it
 
 ```mermaid
@@ -59,7 +63,14 @@ flowchart LR
 
 Six seats worked in BAND Desktop using OpenCode and `opencode-go/deepseek-v4.1-flash`. The room spans **7 h 20 min 42 s** from the first to the last agent text message. The team reported **$2.76** in spend and **1,877 OpenCode requests**. See the [factory report](FACTORY.md) for how the seats shared the work and caught a Stage 4 performance issue.
 
-## Limitations
+## Limitations and lessons from practice
 
-- The shipped test suites cover a subset of the judging checks. The organizers run additional cases.
-- The team reported $2.76 in model spend and 1,877 OpenCode requests. Per-model token totals were unavailable.
+- **Cost.** An earlier Codex practice run with GPT-6 Luna reached about $17 in estimated spend. We tightened the mandates and switched to OpenCode for the submitted run. The team reported **$2.76** and **1,877 requests** for that run. Per-model token totals were unavailable.
+- **Agent loops.** In practice, agents sometimes repeated checks or status updates and took too long to advance. We revised the mandates to make handoffs explicit, track progress from evidence, and escalate stalled or duplicate work. See the [Orchestrator mandate](mandates/orchestrator.md).
+- **Test scope.** All four folders passed the shipped Docker-isolated checks. The organizers run additional cases for judging.
+
+## Human involvement
+
+The [full BAND export](room.json) records two human text messages: the initial Stage 1 dispatch and one later message starting Stage 2. The Orchestrator had already recorded Stage 1 acceptance when that second message was sent. The team reports that the laptop went to sleep and the agents needed to be restarted. The second dispatch was sent to resume the work at Stage 2 after that interruption.
+
+The challenge allows a dispatch per stage and limits human input during each stage to that dispatch. The room records the two messages and their order. The laptop sleep and agent restart are reported by the team. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
