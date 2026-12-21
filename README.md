@@ -19,7 +19,7 @@ The [BAND room](room.json) records acceptance of all four stages. The four deliv
 | [Stage 3](stage-3/RUN.md) | Dependency-aware plans and historical reads | 8/8 | 12/12 | 6/6 | — | **26/26** |
 | [Stage 4](stage-4/RUN.md) | Late scans, revised advisories, and accepted risk | 8/8 | 12/12 | 6/6 | 6/6 | **32/32** |
 
-The fresh check ran the original Python services on localhost in host mode. Docker isolation was unavailable during that check. See [the factory report](FACTORY.md#verification) for the scope of the test results.
+All four folders also passed the organizer’s [Docker-isolated shipped checks](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207). See the [factory report](FACTORY.md#verification) for the scope of both runs.
 
 ## Operator dashboard
 

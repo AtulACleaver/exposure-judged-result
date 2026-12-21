@@ -56,7 +56,7 @@ The delivered Stage 4 `service.py` and `planner.py` match the SHA-256 prefixes r
 | Fresh local Stage 4 folder check | 32/32 cumulative shipped checks |
 | Original Stage 4 QA and Evaluator reports | QA passed the retest and the Evaluator accepted the hash-matched files |
 
-The fresh run used the organizer’s shipped suites against the supplied services on localhost, with separate SQLite state and hard restarts when requested. Docker isolation was unavailable for the fresh run. The team’s archived Stage 4 reports separately record a Docker build, health check, and hard restart.
+The local run used the organizer’s shipped suites against the supplied services on localhost, with separate SQLite state and hard restarts when requested. A separate [GitHub Actions run](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207) ran the organizer’s harness in Docker-isolated mode. All four folders passed their cumulative shipped suites and claimed their respective stages.
 
 ## Time and model usage
 
