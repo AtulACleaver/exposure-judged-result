@@ -72,9 +72,9 @@ pie showData
     "Architect" : 1.07
 ```
 
-The six displayed estimates add to **$17.02**. BAND shows **$17.03** for the room. Both values are estimates. BAND does not show room-scoped token counts by seat in this view. The $7.68 closeout estimate came from an earlier BAND view. The 1,848,772 output tokens cover five sessions matched by the usage tool. The chart uses the full-session BAND Analytics figures.
+The six displayed estimates add to **$17.02**. BAND shows **$17.03** for the room. Both values are estimates. BAND does not show room-scoped token counts by seat in this view. The $7.68 closeout estimate came from an earlier BAND view. The organizer’s harness matched six Codex sessions and recorded 2,036,012 output tokens under `gpt-6-luna`. The chart uses the full-session BAND Analytics figures.
 
-[Download the seat cost CSV](docs/band-seat-costs.csv) · [View the BAND Analytics record](usage.json)
+[Download the seat cost CSV](docs/band-seat-costs.csv) · [View the BAND Analytics record](docs/band-analytics.json) · [View harness-generated usage](usage.json)
 
 ## Human input
 
