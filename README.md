@@ -6,7 +6,7 @@ Exposure matches advisories to the software running on your fleet. It shows whic
 
 **Skyz Dark Matter · Dark Factory Hackathon · Exposure track**
 
-[Watch the BAND walkthrough](https://www.youtube.com/watch?v=z0xezCqs_hk) · [Open the live demo](https://atulacleaver.github.io/exposure-judged-result/) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
+[Watch the BAND walkthrough](#video-walkthrough) · [Open the live demo](https://atulacleaver.github.io/exposure-judged-result/) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
 
 ## What passed
 
@@ -23,7 +23,7 @@ See the [factory report](FACTORY.md#what-review-caught) for the review evidence 
 
 ## Video walkthrough
 
-[![Watch the Exposure walkthrough on YouTube](https://i.ytimg.com/vi/z0xezCqs_hk/hqdefault.jpg)](https://www.youtube.com/watch?v=z0xezCqs_hk)
+[Play the walkthrough from 0:03](https://atulacleaver.github.io/exposure-judged-result/walkthrough.html) · [Open on YouTube](https://www.youtube.com/watch?v=z0xezCqs_hk&t=3s)
 
 The 1:45 walkthrough shows the Stage 4 handoff in BAND and the Exposure dashboard.
 
