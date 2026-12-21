@@ -1,0 +1,39 @@
+# Neon Night Shift | Exposure
+
+A security advisory lands. Which deployments are affected, and which upgrades fit the maintenance windows you have?
+
+Exposure matches advisories to deployed package versions, tracks fleet risk, and proposes upgrades that fit the available windows. It also lets operators revisit an earlier day with or without the scans and advisory updates that arrived later.
+
+**Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
+
+[Run Stage 4 locally](#run-stage-4-locally) · [Read the factory report](FACTORY.md)
+
+## What passed
+
+The [BAND room](room.json) records acceptance of all four stages. The four delivered folders also passed their cumulative shipped suites in a fresh local run, for **86 passing test executions**. The Stage 4 folder passed **32 of 32**. Its delivered files match the hashes in the team’s independent evaluation report.
+
+| Folder | What it adds | Suite 1 | Suite 2 | Suite 3 | Suite 4 | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Stage 1](stage-1/RUN.md) | Fleet inventory, advisory matching, and upgrade plans | 8/8 | — | — | — | **8/8** |
+| [Stage 2](stage-2/RUN.md) | Four package ecosystems, shared slots, and the operator dashboard | 8/8 | 12/12 | — | — | **20/20** |
+| [Stage 3](stage-3/RUN.md) | Dependency-aware plans and historical reads | 8/8 | 12/12 | 6/6 | — | **26/26** |
+| [Stage 4](stage-4/RUN.md) | Late scans, revised advisories, and accepted risk | 8/8 | 12/12 | 6/6 | 6/6 | **32/32** |
+
+The fresh check ran the original Python services on localhost in host mode. Docker isolation was unavailable during that check. See [the factory report](FACTORY.md#verification) for the scope of the test results.
+
+## Run Stage 4 locally
+
+From this repository root, with Docker running:
+
+```sh
+docker build -t exposure-stage-4 stage-4
+docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
+```
+
+Check [`/health`](http://127.0.0.1:8080/health), then open the [operator dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers service startup and restart behavior.
+
+In a local sample run, a late scan changed the day-1 view from **0 to 1 open exposure** and the fleet risk score from **0 to 425**. Both results came from the delivered service. The dashboard file is identical across Stages 2, 3, and 4.
+
+## How it was built
+
+Six seats worked in BAND Desktop using OpenCode and `opencode-go/deepseek-v4.1-flash`. The room spans **7 h 20 min 42 s** from the first to the last agent text message. The team reported **$2.76** in spend and **1,877 OpenCode requests**. See the [factory report](FACTORY.md) for how the seats shared the work and caught a Stage 4 performance issue.
