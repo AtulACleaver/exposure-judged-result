@@ -25,6 +25,8 @@ All four folders also passed the organizer’s [Docker-isolated shipped checks](
 
 The original dashboard shows the current day, open exposures, overdue and exploited exposures, and fleet risk. Use the ecosystem filter to narrow the list. The dashboard is served by the application in Stages 2–4.
 
+![Original Stage 4 dashboard on day 3 showing one open exposure and a fleet risk score of 425](docs/screenshots/stage-4-dashboard.png)
+
 In a local synthetic run, a scan arrived on day 3 and showed that `demo-web` was already running the affected package version on day 1. The Stage 4 API returned different answers for the same day:
 
 | Day 1 view | Open exposures | Fleet risk |
