@@ -21,6 +21,12 @@ The BAND team accepted **4 of 4 stages**. At the final Stage 4 commit [`2fe3c84`
 
 See the [factory report](FACTORY.md#what-review-caught) for the review evidence and the [human-input audit](HUMAN-INPUT-AUDIT.md) for the kickoff and eight follow-ups.
 
+## Video walkthrough
+
+[![Watch the Exposure walkthrough on YouTube](https://i.ytimg.com/vi/z0xezCqs_hk/hqdefault.jpg)](https://www.youtube.com/watch?v=z0xezCqs_hk)
+
+The 1:45 walkthrough shows the Stage 4 handoff in BAND and the Exposure dashboard.
+
 ## Try the read-only replay
 
 Open [the live demo](https://atulacleaver.github.io/exposure-judged-result/) in your browser. You can also download [the standalone HTML file](demo/replay/index.html) using GitHub’s **Download raw file** button and open it offline. The replay uses three snapshots from a synthetic Stage 4 run. Use **Day 1 · As known then** and **Day 1 · After late scan** to compare the same day before and after the scanner report arrived.
