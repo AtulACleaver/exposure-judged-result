@@ -6,7 +6,7 @@ Exposure matches advisories to the software running on your fleet. It shows whic
 
 **Skyz Dark Matter · Dark Factory Hackathon · Exposure track**
 
-[Watch the BAND walkthrough](#video-walkthrough) · [Open the live demo](https://atulacleaver.github.io/exposure-judged-result/) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
+[Watch the BAND walkthrough](#video-walkthrough) · [Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Open the live demo](https://atulacleaver.github.io/exposure-judged-result/) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
 
 ## What passed
 
