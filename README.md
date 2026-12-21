@@ -6,7 +6,7 @@ Exposure matches advisories to the software running on your fleet. It shows whic
 
 **Skyz Dark Matter · Dark Factory Hackathon · Exposure track**
 
-[Watch the BAND walkthrough](https://www.youtube.com/watch?v=z0xezCqs_hk) · [Try the read-only replay](#try-the-read-only-replay) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
+[Watch the BAND walkthrough](https://www.youtube.com/watch?v=z0xezCqs_hk) · [Open the live demo](https://atulacleaver.github.io/exposure-judged-result/) · [Run the Stage 4 service](#run-it-locally) · [Read the factory report](FACTORY.md)
 
 ## What passed
 
@@ -21,9 +21,15 @@ The BAND team accepted **4 of 4 stages**. At the final Stage 4 commit [`2fe3c84`
 
 See the [factory report](FACTORY.md#what-review-caught) for the review evidence and the [human-input audit](HUMAN-INPUT-AUDIT.md) for the kickoff and eight follow-ups.
 
+## Video walkthrough
+
+[![Watch the Exposure walkthrough on YouTube](https://i.ytimg.com/vi/z0xezCqs_hk/hqdefault.jpg)](https://www.youtube.com/watch?v=z0xezCqs_hk)
+
+The 1:45 walkthrough shows the Stage 4 handoff in BAND and the Exposure dashboard.
+
 ## Try the read-only replay
 
-Download [the standalone HTML file](demo/replay/index.html) and open it in a browser. On GitHub, use the file’s **Download raw file** button. It uses three snapshots from a synthetic Stage 4 run and works offline, with no setup. Use **Day 1 · As known then** and **Day 1 · After late scan** to compare the same day before and after the scanner report arrived.
+Open [the live demo](https://atulacleaver.github.io/exposure-judged-result/) in your browser. You can also download [the standalone HTML file](demo/replay/index.html) using GitHub’s **Download raw file** button and open it offline. The replay uses three snapshots from a synthetic Stage 4 run. Use **Day 1 · As known then** and **Day 1 · After late scan** to compare the same day before and after the scanner report arrived.
 
 [![Fleet Risk Replay showing an open exposure, a risk score of 425, and the event timeline](docs/screenshots/risk-replay-overview.jpg)](docs/screenshots/risk-replay-overview.jpg)
 
