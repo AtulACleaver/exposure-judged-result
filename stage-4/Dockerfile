@@ -1,10 +1,16 @@
 FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 EXPOSURE_DB=/data/exposure-stage4.sqlite3
+
+ENV PORT=8080 \
+    DATA_DIR=/data \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
-COPY service.py /app/service.py
-COPY dashboard.html /app/dashboard.html
-VOLUME ["/data"]
+
+COPY app.py service.py store.py planner.py versions.py dashboard.html /app/
+
+RUN mkdir -p /data
+
 EXPOSE 8080
-CMD ["python", "/app/service.py"]
+
+CMD ["python", "app.py"]
