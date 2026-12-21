@@ -10,6 +10,10 @@ The export contains 6,198 events with populated, unique IDs. Counting distinct e
 
 This verifies completeness as represented by the downloaded full session, from seat joins through closeout. The export cannot establish human actions outside Band, omitted or deleted events, provider approvals, or actual saved-memory settings. The earlier **Exposure - Stage 1-4** export, room `63a31d33-8c03-4652-a959-d1cf6ebf1f7c`, is excluded.
 
+## Public copy
+
+The repository copy of `room.json` replaces ten bearer-token-shaped occurrences in agent tool output with `[REDACTED]`. The original checksum above identifies the source export. The redacted export has SHA-256 `e63d4ab338c26ce132259403c77434f979e1c008ad9eefaf54056a17a863c7d8`. The message count, IDs, order, and owner messages are unchanged.
+
 ## Owner messages
 
 All timestamps are UTC on 2026-12-20. Stage attribution follows the task discussed. The Stage 3 resume came after the recorded Stage 2 acceptance, and the Stage 4 direction came before the coordinator announced the Stage 4 start.
