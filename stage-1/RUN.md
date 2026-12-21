@@ -26,6 +26,8 @@ The service listens on `0.0.0.0:8080`. Check readiness with:
 curl http://localhost:8080/health
 ```
 
+For the operator dashboard, see the [Stage 4 demo](../README.md#run-it-locally).
+
 The named Docker volume keeps SQLite state and completed idempotency responses across container restarts.
 
 `GET /_test/export` emits `exposure-stage1-v2` with the canonical state digest, signer key ID, and Ed25519 signature. The key ID is the lowercase SHA-256 of the public key's DER SubjectPublicKeyInfo. Legacy v1 HMAC import remains available only when the matching database-local HMAC key is present.

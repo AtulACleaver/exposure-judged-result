@@ -1,32 +1,81 @@
-# Exposure factory
+# How we built Exposure
 
-The six-seat Band Desktop room **Exposure Final Judging Session** developed the Exposure service through Stage 4. The closing decision is recorded in Evaluator Work #22 at commit `2fe3c8439e224e3c14750091c8ba5ac326f478fb`.
+Six seats worked in one BAND Desktop room, **Exposure Final Judging Session**. The room records acceptance for all four stages. QA and the Evaluator reviewed the candidate commits before the Orchestrator closed each stage. Evaluator Work #22 accepted Stage 4 at [`2fe3c84`](https://github.com/AtulACleaver/exposure-judged-result/commit/2fe3c8439e224e3c14750091c8ba5ac326f478fb).
 
-## Setup and roles
+## Set up the room
 
-Create six distinct seats in Band Desktop. Point them at one shared result checkout and give them their role mandates. Keep the published specifications in a separate checkout. Use the stage brief to name the active requirements, starting commit, result path, handoff and acceptance criteria. Agree on the scope before starting a stage. All reviews should cite the same clean candidate SHA.
+Create six BAND seats and give each its [mandate](mandates/). Point the seats at the same result checkout and keep the challenge specifications in a separate checkout. At each stage, the Orchestrator hands off the active specification, starting commit, owner, and acceptance criteria. Builders report the full candidate SHA. QA and the Evaluator use it to tie their evidence to the revision that would ship.
 
-| Seat | Ownership |
+| Seat | What it owns |
 | --- | --- |
-| Orchestrator | Assign work, integrate changes, reconcile evidence, and close the stage |
-| Architect | Translate the active specification into implementation and review requirements |
-| Backend | Build the service and package it for a clean container |
-| Frontend | Build and review the operator experience and packaged run instructions |
-| QA | Verify the candidate independently and report evidence with coverage limits |
-| Evaluator | Make the independent acceptance decision and return defects to the owner |
+| [Orchestrator](mandates/exposure-orchestrator.md) | Assigns work, integrates changes, and records the stage decision |
+| [Architect](mandates/exposure-architect.md) | Turns the active specification into an implementation contract |
+| [Backend](mandates/exposure-backend.md) | Builds and packages the service |
+| [Frontend](mandates/exposure-frontend.md) | Builds and reviews the dashboard and operator experience |
+| [QA](mandates/exposure-qa.md) | Checks the candidate and reports commands, results, and coverage limits |
+| [Evaluator](mandates/exposure-evaluator.md) | Reviews the candidate independently and returns concrete defects |
 
-The tracked role files identify Codex. Four list GPT-6-Luna/high, with Backend expressly attributing those settings to dispatch instructions. Architect and Evaluator report the GPT-6 family through Codex app-server without an exact model ID. The kickoff specifies GPT-6-Luna/high. The export confirms the six named seats participated, but does not independently verify per-seat model IDs or effective effort.
+```mermaid
+flowchart LR
+    O[Orchestrator] --> A[Architect]
+    A --> B[Backend and Frontend]
+    B --> C[Candidate commit]
+    C --> Q[QA checks]
+    C --> E[Evaluator review]
+    Q --> D{Both approve the same commit?}
+    E --> D
+    D -->|Yes| F[Close the stage]
+    D -->|No| B
+```
 
-## How the factory handles failures
+Codex was the agent harness. Four mandates list GPT-6-Luna at high effort. The Architect and Evaluator records identify the GPT-6 family and do not expose exact model IDs.
 
-Work assignments and a shared checkout let implementation and review use the same candidate. Exact-SHA reviews prevent evidence for a replaced candidate from carrying forward. In Stage 4 an earlier candidate timed out on the shipped small-quarter check. The next revision addressed history replay performance, and the final revision preserved the Stage 3 import history floor. QA, Frontend, and Evaluator rechecked the final revision.
+## What review caught
 
-Work #19 reported 78/78 focused assertions. Work #20 recorded packaged browser/operator verification. Work #22 recorded ACCEPT and an independent small-quarter pass in 74.08 seconds. The Evaluator and Orchestrator closeout messages are Band events 845ea917-915e-42e2-9841-77808a9ef057 and c036cd90-9013-4e24-8a10-f18a7e118f84. The Orchestrator recorded a WSL Docker build and health smoke and a shipped cumulative harness pass (report `f5e33466e85c420a9189a68c7b59208e`). Broader volume, concurrency and latency coverage remains unverified. The final code commit changes only `stage-4/service.py`; the Stage 1 through 3 trees match their state at `c3071d4`.
+Review caught a timeout in an earlier Stage 4 candidate. The final candidate improved history replay, preserved the earliest day available after a Stage 3 import, and passed the Evaluator’s small-quarter check.
 
-## Measured use
+| Evidence | Reported result |
+| --- | --- |
+| QA Work #19 | 78 of 78 focused assertions passed |
+| Frontend Work #20 | Packaged dashboard checked in a browser |
+| Evaluator Work #22 | Stage 4 accepted and small quarter completed in 74.08 seconds |
+| Orchestrator closeout | WSL Docker build and health smoke passed. All 32 shipped checks passed in host mode across the four suites. |
 
-Band displayed an estimated agent cost of **$7.68** in the judged room during closeout review. The app labels this an estimate. The full judged export records 6 h 40 min 43.119 s between the first and last seat text messages. The usage tool found five matching sessions with 1,848,772 output tokens under gpt-6-luna. Seat attribution and completeness for the six-seat roster remain open. The observed cost is a Band estimate. Provider billing, saved-memory isolation and the official judging outcome are unverified.
+The team also confirmed a fresh isolated run on a separate device, with all four stage folders passing.
 
-## Human input during the run
+| Stage | BAND closeout event |
+| --- | --- |
+| 1 | `4ddf02dd-076b-4803-89dc-455d4ec71b90` |
+| 2 | `63644dcd-6ee4-4854-8aa1-3a6d55335e2c` |
+| 3 | `fa4f7266-0b18-4b6d-b4d9-5c2095658bde` |
+| 4 | `c036cd90-9013-4e24-8a10-f18a7e118f84` |
 
-The full Band export records nine owner messages. One dispatched all four stages, five answered structured agent questions, and three directed continuation or specific work. These eight follow-ups included scope and design choices and stage transitions. The transcript therefore does not support a dispatch-only autonomy claim. The detailed ledger is in [HUMAN-INPUT-AUDIT.md](HUMAN-INPUT-AUDIT.md).
+The Stage 4 Evaluator decision is event `845ea917-915e-42e2-9841-77808a9ef057`. See the [README test table](README.md#what-passed) for counts by suite.
+
+## Time and cost
+
+| Measure | Result | Source |
+| --- | ---: | --- |
+| First to last seat text message | 6 h 40 min 43.119 s | Full BAND room export |
+| Estimated room spend | **$17.03** | BAND Analytics, full-session cost grouped by room |
+| Estimated room tokens | 678.4 million | BAND Analytics, rounded room total |
+| Owner messages | 9 | Full BAND room export |
+
+```mermaid
+pie showData
+    title Estimated spend by seat in USD
+    "Backend" : 4.91
+    "Orchestrator" : 4.58
+    "Evaluator" : 2.49
+    "Frontend" : 2.21
+    "QA" : 1.76
+    "Architect" : 1.07
+```
+
+The six displayed estimates add to **$17.02**. BAND shows **$17.03** for the room. Both values are estimates. BAND does not show room-scoped token counts by seat in this view. The $7.68 closeout estimate came from an earlier BAND view. The 1,848,772 output tokens cover five sessions matched by the usage tool. The chart uses the full-session BAND Analytics figures.
+
+[Download the seat cost CSV](docs/band-seat-costs.csv) · [View the BAND Analytics record](usage.json)
+
+## Human input
+
+One owner message dispatched all four stages. Five answered agent questions, and three directed continuation or specific work. The eight follow-ups included decisions and stage transitions, so this run did not meet the guide's dispatch-only autonomy condition. See the [human-input audit](HUMAN-INPUT-AUDIT.md) for the message ledger.

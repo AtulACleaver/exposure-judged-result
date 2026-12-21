@@ -7,7 +7,7 @@ docker build -t exposure-stage3 -f stage-3/Dockerfile stage-3
 docker run --rm -e PORT=8080 -e EXPOSURE_TRUSTED_STAGE2_PUBLIC_KEY_FILE=/run/keys/stage1-public.pem -e EXPOSURE_TRUSTED_STAGE1_PUBLIC_KEY_FILE=/run/keys/stage1-public.pem -p 8080:8080 -v exposure-stage3-data:/data -v "$KEY_DIR/stage1-public.pem:/run/keys/stage1-public.pem:ro" exposure-stage3
 ```
 
-The service listens on `0.0.0.0:8080`. Check readiness with `curl http://localhost:8080/health`.
+The service listens on `0.0.0.0:8080`. Check readiness with `curl http://localhost:8080/health`. Open `http://localhost:8080/dashboard` and enter the operations token for the state you loaded. For a disposable database with synthetic data, use the [seeded Stage 4 demo](../README.md#run-it-locally).
 
 `POST /releases` accepts an optional `requires` list. Each item names a package in the release's ecosystem and a version range. `GET /exposures`, `GET /summary`, and `GET /deployments/{deployment_id}` accept `as_of=<day>` to read the recorded end-of-day state. The earliest available day after a Stage 2 import is the imported state's `high_day`.
 
