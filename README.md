@@ -50,7 +50,7 @@ Our Codex practice run took about **27 hours** and cost about **$17**. One long 
 - **Repeated checks.** Agents kept rerunning checks and posting the same updates. We spelled out when to hand work over and what evidence to send.
 - **Approval pauses.** Agents still asked us when to move on. We gave the Orchestrator a clear rule. Once QA finished its checks and the Evaluator accepted a stage, it could start the next one.
 
-We restarted the agents after the laptop went to sleep. The [BAND export](room.json) records two human task messages, one for Stage 1 and one for Stage 2. The agents finished Stages 3 and 4 without another dispatch. [Dispatch record](FACTORY.md#dispatch-record)
+The laptop went to sleep just after Stage 1, so we sent a second prompt to resume the run. [Dispatch record](FACTORY.md#dispatch-record)
 
 ## Tools we used
 
