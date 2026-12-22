@@ -1,6 +1,8 @@
 # Neon Night Shift | Exposure
 
-Exposure shows which deployments a security advisory affects and which upgrades fit the available maintenance windows. Operators can also revisit an earlier day to see how a late scan changed what they knew about the fleet.
+Neon Night Shift is a six-agent software factory built in BAND Desktop. The Architect turned each spec into work packages, the Orchestrator coordinated the handoffs, and the Backend and Frontend seats built the service. QualityA checked the work and the Evaluator independently accepted each stage before the Orchestrator advanced.
+
+We tested that workflow by building Exposure, which matches security advisories to deployments, plans upgrades around maintenance windows, and shows how late scans change the risk operators saw on an earlier day.
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
@@ -47,3 +49,10 @@ To reproduce the BAND setup, open **Permissions → Advanced permissions** for t
 The six seats ran DeepSeek V4.1 Flash through OpenCode Go. The submitted run took **7 h 20 min 42 s**, and we reported **$2.76** and **1,877 requests**.
 
 The [BAND export](room.json) records two human task messages. One starts Stage 1. The other resumes work at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted. The Orchestrator’s mandate already assigned it the remaining stages, subject to QA and independent acceptance. The room records no separate dispatch for Stage 3 or 4. The [factory report](FACTORY.md#dispatch-record) explains how that compares with the guide.
+
+## Tools we used
+
+- **Submitted factory.** BAND Desktop, OpenCode, OpenCode Go, and DeepSeek V4.1 Flash (`opencode-go/deepseek-v4.1-flash`).
+- **Exposure.** Python 3.12, SQLite, Docker, and a dashboard written in HTML, CSS, and JavaScript.
+- **Delivery and testing.** Git, GitHub, GitHub Actions, GitHub Pages, Playwright, and the organizer’s Exposure challenge harness.
+- **Practice run.** OpenAI Codex with GPT-6 Luna and Python `cryptography` in the earlier Exposure implementation.
