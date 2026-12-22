@@ -36,7 +36,11 @@ Find the Orchestrator’s closeouts in [`room.json`](room.json) by event ID:
 | 3 | `3fa0d00c-5e06-45c8-8bf4-50ed6d013106` |
 | 4 | `1a00261f-1da7-4003-b6ee-302f4b94205f` |
 
-The Orchestrator’s mandate calls for one initial human dispatch and independent acceptance before each promotion. The room records a second dispatch after Stage 1 acceptance. The team reports it resumed the agents after the laptop went to sleep. The band continued through Stage 4 without another human task message.
+## Dispatch record
+
+The Orchestrator’s mandate calls for the lead to carry the work through all required stages after the first dispatch, with independent acceptance before each promotion. The room records two human task messages. The first starts Stage 1. The second resumes the run at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted.
+
+The guide allows a separate dispatch for each stage or a single upfront dispatch naming all four spec files. The room shows neither a separate dispatch for Stage 3 or 4 nor an opening message naming all four specs. The band continued through Stage 4 under the Orchestrator’s standing mandate. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
 
 ## Time and usage
 
