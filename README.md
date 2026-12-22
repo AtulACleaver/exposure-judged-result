@@ -1,8 +1,10 @@
 # Neon Night Shift | Exposure
 
-Six agents in BAND built Exposure over four stages. The Orchestrator handed out work, QA checked it, and the Evaluator decided when the team could move on.
+Six agents built Exposure in one BAND room. The Orchestrator assigned the work. QA checked each stage, and an independent Evaluator decided when the team could move on.
 
-Exposure shows which deployments are exposed and helps operators plan upgrades.
+Exposure shows which deployments a security advisory affects and helps operators plan upgrades.
+
+🟨 **$2.76** reported model spend · **7 h 20 min 42 s** elapsed · **1,877** OpenCode requests
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
@@ -10,14 +12,14 @@ Exposure shows which deployments are exposed and helps operators plan upgrades.
 
 ## What passed
 
-All four folders passed the organizer’s shipped suites in [Docker isolation](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207). In a separate local run, the Stage 4 folder passed all 32 cumulative checks.
+**All four stages** passed the [supplied checks in Docker](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207). We also ran the checks locally.
 
 | Stage | What it adds | Local checks |
 | --- | --- | ---: |
 | [1](stage-1/RUN.md) | Fleet inventory, advisory matching, upgrade plans | 8/8 |
 | [2](stage-2/RUN.md) | Four package ecosystems, shared maintenance slots, dashboard | 20/20 |
 | [3](stage-3/RUN.md) | Dependency-aware plans and historical reads | 26/26 |
-| [4](stage-4/RUN.md) | Late scans, advisory revisions, accepted risk | 32/32 |
+| [4](stage-4/RUN.md) | Late scans, advisory revisions, accepted risk | **32/32** |
 
 The counts are cumulative. The organizers run additional cases for judging.
 
@@ -25,11 +27,11 @@ The counts are cumulative. The organizers run additional cases for judging.
 
 ![Stage 4 dashboard on day 3 with one open exposure and a fleet risk score of 425](docs/screenshots/stage-4-dashboard.png)
 
-In the sample run, a scan arrived on day 3 and showed that `demo-web` was already affected on day 1. The day 1 view went from zero known exposures to one when the API included that later scan. The fleet risk score moved from 0 to 425.
+On day 1, the fleet showed no known exposures. A scan arrived on day 3. It showed that `demo-web` had already been affected on day 1. With that scan included, the day 1 risk score rose from **0 to 425**.
 
 ## Run it locally
 
-From the repository root, with Docker running:
+Start Docker and run these commands from the repository root.
 
 ```sh
 docker build -t exposure-stage-4 stage-4
@@ -38,17 +40,17 @@ docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
 
 Check [service health](http://127.0.0.1:8080/health), then open the [dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers startup and restarts.
 
-To reproduce the BAND setup, open **Permissions → Advanced permissions** for the Orchestrator and Architect. If the specs are in a separate checkout, enable file access outside the result directory for those two seats. Scope access to the required folders where BAND supports it. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
+**Reproducing the BAND setup?** If the specs live outside the result directory, open **Permissions → Advanced permissions** for the Orchestrator and Architect. Give both seats access to the specs. Limit access to the folders they need where possible. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
 
 ## What we learned
 
-- **Cost.** The practice run cost about $17. We had put the whole workflow in one long prompt. For the submitted run, we moved the handoff and acceptance rules into the mandates, so the agents had standing instructions for how to carry the work through all four stages. We reported $2.76 in model spend.
-- **Repeated checks.** Agents spent too long repeating checks and status updates. We made handoffs clearer so each seat knew when to pass the work on.
-- **Approval pauses.** The Codex practice run took about 27 hours. We gave the agents one prompt to work through every stage in order without asking us for approval. They still paused to ask if they should continue. We made the next step explicit in the Orchestrator’s mandate. Once QA checked the work and the Evaluator accepted the stage, the Orchestrator could start the next one on its own.
+Our Codex practice run took about **27 hours** and cost about **$17**. One long prompt asked the agents to finish all four stages on their own.
 
-The six seats ran DeepSeek V4.1 Flash through OpenCode Go. The submitted run took **7 h 20 min 42 s**, and we reported **$2.76** and **1,877 requests**.
+- **Cost.** We moved the rules for each handoff into the agents’ mandates. We think that helped bring the cost down to **$2.76**.
+- **Repeated checks.** Agents kept rerunning checks and posting the same updates. We spelled out when to hand work over and what evidence to send.
+- **Approval pauses.** Agents still asked us when to move on. We gave the Orchestrator a clear rule. Once QA finished its checks and the Evaluator accepted a stage, it could start the next one.
 
-The [BAND export](room.json) records two human task messages. One starts Stage 1. The other resumes work at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted. The Orchestrator’s mandate already assigned it the remaining stages, subject to QA and independent acceptance. The room records no separate dispatch for Stage 3 or 4. The [factory report](FACTORY.md#dispatch-record) explains how that compares with the guide.
+We restarted the agents after the laptop went to sleep. The [BAND export](room.json) records two human task messages, one for Stage 1 and one for Stage 2. The agents finished Stages 3 and 4 without another dispatch. [Dispatch record](FACTORY.md#dispatch-record)
 
 ## Tools we used
 

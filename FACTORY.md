@@ -1,10 +1,10 @@
 # How we built Exposure
 
-Six seats worked in [one BAND room](room.json). They ran OpenCode with DeepSeek V4.1 Flash through OpenCode Go. The configured model ID was `opencode-go/deepseek-v4.1-flash`.
+Six agents worked in [one BAND room](room.json). All six used OpenCode with DeepSeek V4.1 Flash through OpenCode Go. The model ID was `opencode-go/deepseek-v4.1-flash`.
 
 ## Set up the factory
 
-Configure the seats with the [mandates](mandates/) and give the Orchestrator the active spec and shared result checkout. Follow the [BAND permissions setup](README.md#run-it-locally) if the specs live in a separate directory.
+Give each seat its [mandate](mandates/). Give the Orchestrator the current spec and access to the shared repository. Follow the [BAND permissions setup](README.md#run-it-locally) if the specs live in a separate directory.
 
 | Seat | Responsibility |
 | --- | --- |
@@ -15,11 +15,11 @@ Configure the seats with the [mandates](mandates/) and give the Orchestrator the
 | [QualityA](mandates/QualityA.md) | Runs checks and retests fixes |
 | [Evaluator](mandates/evaluator.md) | Independently checks the delivered files and decides whether to accept the stage |
 
-The Orchestrator advances after QA checks the work and the Evaluator explicitly accepts it. The band keeps each completed stage runnable in its own folder and extends a copy for the next stage. Each service replays its SQLite event log on startup.
+QA checks the work. The Evaluator must accept it before the Orchestrator moves on. The agents copy the completed folder to start the next stage. That keeps each version runnable. On startup, each service replays its SQLite event log.
 
 ## What review caught
 
-The first Stage 4 candidate exceeded the one-second budget on the largest test quarter. Backend revised the service and planner. QualityA reported a slowest request of about **0.26 seconds** on the retest. The Evaluator independently reported about **0.22 seconds** and accepted the files. Both timings come from the original run reports.
+An early Stage 4 build broke the **one-second** request limit on the largest test quarter. Backend fixed the service and planner. QualityA reran the test and reported a slowest request of **0.26 seconds**. The Evaluator ran it independently, recorded **0.22 seconds**, and accepted the fix.
 
 The delivered `service.py` and `planner.py` match the reported SHA-256 prefixes, `b3246ded9198c42e` and `1024338beaa86eea`. We still need the original checkout to confirm the accepted Git revision.
 
@@ -27,7 +27,7 @@ The delivered `service.py` and `planner.py` match the reported SHA-256 prefixes,
 
 The [Docker-isolated run](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207) claimed all four stages on the shipped checks. The separate [local results](README.md#what-passed) cover the cumulative suites for each folder.
 
-Find the Orchestrator’s closeouts in [`room.json`](room.json) by event ID:
+Search [`room.json`](room.json) for these IDs to see where the Orchestrator closed each stage.
 
 | Stage | Closeout event |
 | --- | --- |
@@ -38,12 +38,16 @@ Find the Orchestrator’s closeouts in [`room.json`](room.json) by event ID:
 
 ## Dispatch record
 
-The Orchestrator’s mandate calls for the lead to carry the work through all required stages after the first dispatch, with independent acceptance before each promotion. The room records two human task messages. The first starts Stage 1. The second resumes the run at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted.
+The room records two human task messages. The first started Stage 1. After the Evaluator accepted it, the laptop went to sleep, according to the team. We restarted the agents and sent the Stage 2 task. The Orchestrator then led Stages 3 and 4 under its standing mandate.
 
-The guide allows a separate dispatch for each stage or a single upfront dispatch naming all four spec files. The room shows neither a separate dispatch for Stage 3 or 4 nor an opening message naming all four specs. The band continued through Stage 4 under the Orchestrator’s standing mandate. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
+The guide allows one dispatch per stage or one opening message naming all four specs. Our first message named Stage 1. We sent no separate dispatch for Stage 3 or 4. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
 
 ## Time and usage
 
-The room ran for **7 h 20 min 42 s**, measured from the first to the last agent text. The team reported **$2.76** in spend and **1,877 OpenCode requests**. The organizer’s exporter reads Claude Code and Codex logs, so the generated [`usage.json`](usage.json) has zero matched sessions for this OpenCode run. Per-model token totals were unavailable. [Usage reporting rules](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#the-repository-you-submit)
+🟨 **$2.76** reported model spend · **7 h 20 min 42 s** elapsed · **1,877** OpenCode requests
 
-The standalone provider lines were added to the submission copies of the mandates to document where the model ran.
+Our practice run relied on one long prompt and cost about **$17**. We put the handoff and approval rules in the mandates. Those rules guided the agents through all four stages and helped cut repeat work. We think that helped lower the cost.
+
+We measured elapsed time from the first agent text to the last. The team reported the spend and request count. The organizer’s exporter reads Claude Code and Codex logs only. It found zero sessions for this OpenCode run in [`usage.json`](usage.json). We had no per-model token totals. [Usage reporting rules](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#the-repository-you-submit)
+
+After the run, we added a provider line to each submitted mandate to show where the model ran.
