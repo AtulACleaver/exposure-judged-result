@@ -44,7 +44,7 @@ The guide allows one dispatch per stage or one opening message naming all four s
 
 ## Time and usage
 
-![$2.76](docs/highlights/spend.svg) reported model spend · ![7 h 20 min 42 s](docs/highlights/elapsed.svg) elapsed · ![1,877](docs/highlights/requests.svg) OpenCode requests
+🟨 **$2.76** reported model spend · **7 h 20 min 42 s** elapsed · **1,877** OpenCode requests
 
 Our practice run relied on one long prompt and cost about **$17**. We put the handoff and approval rules in the mandates. Those rules guided the agents through all four stages and helped cut repeat work. We think that helped lower the cost.
 

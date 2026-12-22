@@ -4,7 +4,7 @@ Six agents built Exposure in one BAND room. The Orchestrator assigned the work. 
 
 Exposure shows which deployments a security advisory affects and helps operators plan upgrades.
 
-![$2.76](docs/highlights/spend.svg) reported model spend · ![7 h 20 min 42 s](docs/highlights/elapsed.svg) elapsed · ![1,877](docs/highlights/requests.svg) OpenCode requests
+🟨 **$2.76** reported model spend · **7 h 20 min 42 s** elapsed · **1,877** OpenCode requests
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
