@@ -1,8 +1,8 @@
 # Neon Night Shift | Exposure
 
-Neon Night Shift is a six-agent software factory built in BAND Desktop. The Architect turned each spec into work packages, the Orchestrator coordinated the handoffs, and the Backend and Frontend seats built the service. QualityA checked the work and the Evaluator independently accepted each stage before the Orchestrator advanced.
+Six agents in BAND built Exposure over four stages. The Orchestrator handed out work, QA checked it, and the Evaluator decided when the team could move on.
 
-We tested that workflow by building Exposure, which matches security advisories to deployments, plans upgrades around maintenance windows, and shows how late scans change the risk operators saw on an earlier day.
+Exposure shows which deployments are exposed and helps operators plan upgrades.
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
