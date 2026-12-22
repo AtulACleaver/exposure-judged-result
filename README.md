@@ -40,6 +40,10 @@ To reproduce the BAND setup, open **Permissions → Advanced permissions** for t
 
 ## What we learned
 
-An earlier Codex practice run cost about $17. Agents also spent too long repeating checks and status updates. We made handoffs and acceptance rules more explicit and switched to OpenCode for the submitted run. Six seats used DeepSeek V4.1 Flash through OpenCode Go. The team reported **$2.76** and **1,877 requests**, with **7 h 20 min 42 s** elapsed in the room.
+- **Cost.** The earlier Codex practice run cost about $17. We switched to OpenCode for the submitted run.
+- **Repeated checks.** Agents spent too long repeating checks and status updates. We made handoffs clearer so each seat knew when to pass the work on.
+- **Approval pauses.** The Codex practice run took about 27 hours. We gave the agents one prompt to work through every stage in order without asking us for approval. They still paused to ask if they should continue. We made the next step explicit in the Orchestrator’s mandate. Once QA checked the work and the Evaluator accepted the stage, the Orchestrator could start the next one on its own.
+
+The six seats ran DeepSeek V4.1 Flash through OpenCode Go. The submitted run took **7 h 20 min 42 s**, and we reported **$2.76** and **1,877 requests**.
 
 The [BAND export](room.json) records two human task messages. One starts Stage 1. The other resumes work at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted. The Orchestrator’s mandate already assigned it the remaining stages, subject to QA and independent acceptance. The room records no separate dispatch for Stage 3 or 4. The [factory report](FACTORY.md#dispatch-record) explains how that compares with the guide.
