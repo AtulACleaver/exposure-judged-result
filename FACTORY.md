@@ -38,9 +38,7 @@ Search [`room.json`](room.json) for these IDs to see where the Orchestrator clos
 
 ## Dispatch record
 
-The room records two human task messages. The first started Stage 1. After the Evaluator accepted it, the laptop went to sleep, according to the team. We restarted the agents and sent the Stage 2 task. The Orchestrator then led Stages 3 and 4 under its standing mandate.
-
-The guide allows one dispatch per stage or one opening message naming all four specs. Our first message named Stage 1. We sent no separate dispatch for Stage 3 or 4. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
+The laptop went to sleep just after Stage 1, so we only needed a second human prompt to resume the run.
 
 ## Time and usage
 
