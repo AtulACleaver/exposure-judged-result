@@ -6,7 +6,7 @@ Exposure shows which deployments are exposed and helps operators plan upgrades.
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
-[Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Video walkthrough](https://youtu.be/PTFsP5suQQA?t=2) · [Run it locally](#run-it-locally) · [Factory report](FACTORY.md)
+[Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Video walkthrough](https://youtu.be/7b7UNFOxCq4?t=1) · [Run it locally](#run-it-locally) · [Factory report](FACTORY.md)
 
 ## What passed
 
