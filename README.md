@@ -42,7 +42,7 @@ To reproduce the BAND setup, open **Permissions → Advanced permissions** for t
 
 ## What we learned
 
-- **Cost.** The earlier Codex practice run cost about $17. We switched to OpenCode for the submitted run.
+- **Cost.** The earlier Codex practice run cost about $17. We switched to OpenCode for the submitted run and reported $2.76 in model spend.
 - **Repeated checks.** Agents spent too long repeating checks and status updates. We made handoffs clearer so each seat knew when to pass the work on.
 - **Approval pauses.** The Codex practice run took about 27 hours. We gave the agents one prompt to work through every stage in order without asking us for approval. They still paused to ask if they should continue. We made the next step explicit in the Orchestrator’s mandate. Once QA checked the work and the Evaluator accepted the stage, the Orchestrator could start the next one on its own.
 
