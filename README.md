@@ -40,7 +40,7 @@ docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
 
 Check [service health](http://127.0.0.1:8080/health), then open the [dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers startup and restarts.
 
-**Reproducing the BAND setup?** If the specs live outside the result directory, open **Permissions → Advanced permissions** for the Orchestrator and Architect. Give both seats access to the specs. Limit access to the folders they need where possible. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
+**Orchestrator and Architect permissions.** For both seats, open **Permissions → Advanced permissions** and grant the agent and folder access they need to coordinate and review other agents’ work. Give both runtimes access to the specs and any other files they need outside the assigned directory. This lets the two seats hand off work and check results across stages. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
 
 ## What we learned
 

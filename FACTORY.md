@@ -4,7 +4,9 @@ Six agents worked in [one BAND room](room.json). All six used OpenCode with Deep
 
 ## Set up the factory
 
-Give each seat its [mandate](mandates/). Give the Orchestrator the current spec and access to the shared repository. Follow the [BAND permissions setup](README.md#run-it-locally) if the specs live in a separate directory.
+Give each seat its [mandate](mandates/). Give the Orchestrator the current spec and access to the shared repository.
+
+**Orchestrator and Architect permissions.** For both seats, open **Permissions → Advanced permissions** and grant the agent and folder access they need to coordinate and review other agents’ work. Give both runtimes access to the specs and any other files they need outside the assigned directory. This lets the two seats hand off work and check results across stages. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
 
 | Seat | Responsibility |
 | --- | --- |
