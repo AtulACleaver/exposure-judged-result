@@ -2,6 +2,7 @@
 
 Harness: OpenCode  
 Model: opencode-go/deepseek-v4.1-flash
+Provider: OpenCode Go (hosted)
 
 ## Role
 You own the execution workflow of the software factory.

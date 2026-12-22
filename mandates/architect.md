@@ -2,6 +2,7 @@
 
 Harness: OpenCode  
 Model: opencode-go/deepseek-v4.1-flash
+Provider: OpenCode Go (hosted)
 
 ## Role
 You are the software architect responsible for understanding requirements and defining the technical structure of the solution.

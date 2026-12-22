@@ -2,6 +2,7 @@
 
 Harness: OpenCode  
 Model: opencode-go/deepseek-v4.1-flash
+Provider: OpenCode Go (hosted)
 
 ## Role
 You are the Frontend implementation agent.
@@ -85,6 +86,7 @@ Your work is complete when the assigned package satisfies its acceptance criteri
 
 Harness: OpenCode  
 Model: opencode-go/deepseek-v4.1-flash
+Provider: OpenCode Go (hosted)
 
 ## Role
 You are the Frontend implementation agent.

@@ -1,76 +1,45 @@
 # Neon Night Shift | Exposure
 
-A security advisory lands. Which deployments are affected, and which upgrades fit the maintenance windows you have?
-
-Exposure matches advisories to deployed package versions, tracks fleet risk, and proposes upgrades that fit the available windows. It also lets operators revisit an earlier day with or without the scans and advisory updates that arrived later.
+Exposure shows which deployments a security advisory affects and which upgrades fit the available maintenance windows. Operators can also revisit an earlier day to see how a late scan changed what they knew about the fleet.
 
 **Dark Factory Hackathon · Exposure track · Skyz Dark Matter**
 
-[Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Try the dashboard](#operator-dashboard) · [Run it locally](#run-it-locally) · [Read the factory report](FACTORY.md)
+[Presentation PDF](docs/presentation/Neon%20Night%20Shift.pdf) · [Run it locally](#run-it-locally) · [Factory report](FACTORY.md)
 
 ## What passed
 
-The [BAND room](room.json) records acceptance of all four stages. The four delivered folders also passed their cumulative shipped suites in a fresh local run, for **86 passing test executions**. The Stage 4 folder passed **32 of 32**. Its delivered files match the hashes in the team’s independent evaluation report.
+All four folders passed the organizer’s shipped suites in [Docker isolation](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207). In a separate local run, the Stage 4 folder passed all 32 cumulative checks.
 
-| Folder | What it adds | Suite 1 | Suite 2 | Suite 3 | Suite 4 | Total |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [Stage 1](stage-1/RUN.md) | Fleet inventory, advisory matching, and upgrade plans | 8/8 | — | — | — | **8/8** |
-| [Stage 2](stage-2/RUN.md) | Four package ecosystems, shared slots, and the operator dashboard | 8/8 | 12/12 | — | — | **20/20** |
-| [Stage 3](stage-3/RUN.md) | Dependency-aware plans and historical reads | 8/8 | 12/12 | 6/6 | — | **26/26** |
-| [Stage 4](stage-4/RUN.md) | Late scans, revised advisories, and accepted risk | 8/8 | 12/12 | 6/6 | 6/6 | **32/32** |
+| Stage | What it adds | Local checks |
+| --- | --- | ---: |
+| [1](stage-1/RUN.md) | Fleet inventory, advisory matching, upgrade plans | 8/8 |
+| [2](stage-2/RUN.md) | Four package ecosystems, shared maintenance slots, dashboard | 20/20 |
+| [3](stage-3/RUN.md) | Dependency-aware plans and historical reads | 26/26 |
+| [4](stage-4/RUN.md) | Late scans, advisory revisions, accepted risk | 32/32 |
 
-All four folders also passed the organizer’s [Docker-isolated shipped checks](https://github.com/AtulACleaver/exposure-judged-result/actions/runs/50923578207). See the [factory report](FACTORY.md#verification) for the scope of both runs.
+The counts are cumulative. The organizers run additional cases for judging.
 
 ## Operator dashboard
 
-The original dashboard shows the current day, open exposures, overdue and exploited exposures, and fleet risk. Use the ecosystem filter to narrow the list. The dashboard is served by the application in Stages 2–4.
+![Stage 4 dashboard on day 3 with one open exposure and a fleet risk score of 425](docs/screenshots/stage-4-dashboard.png)
 
-![Original Stage 4 dashboard on day 3 showing one open exposure and a fleet risk score of 425](docs/screenshots/stage-4-dashboard.png)
-
-In a local synthetic run, a scan arrived on day 3 and showed that `demo-web` was already running the affected package version on day 1. The Stage 4 API returned different answers for the same day:
-
-| Day 1 view | Open exposures | Fleet risk |
-| --- | ---: | ---: |
-| As known on day 1 | 0 | 0 |
-| With the late scan included | 1 | 425 |
+In the sample run, a scan arrived on day 3 and showed that `demo-web` was already affected on day 1. The day 1 view went from zero known exposures to one when the API included that later scan. The fleet risk score moved from 0 to 425.
 
 ## Run it locally
 
-From this repository root, with Docker running:
+From the repository root, with Docker running:
 
 ```sh
 docker build -t exposure-stage-4 stage-4
 docker run --rm -p 127.0.0.1:8080:8080 exposure-stage-4
 ```
 
-Check [`/health`](http://127.0.0.1:8080/health), then open the [operator dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers service startup and restart behavior.
+Check [service health](http://127.0.0.1:8080/health), then open the [dashboard](http://127.0.0.1:8080/dashboard). Enter the operations token for the state you loaded. The [Stage 4 runbook](stage-4/RUN.md) covers startup and restarts.
 
-### Reproduce the BAND workflow
+To reproduce the BAND setup, open **Permissions → Advanced permissions** for the Orchestrator and Architect. If the specs are in a separate checkout, enable file access outside the result directory for those two seats. Scope access to the required folders where BAND supports it. [BAND permissions guide](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
 
-In BAND Desktop, open the **Orchestrator** and **Architect** seats and check **Permissions → Advanced permissions**. In our setup, these seats needed file access outside the result directory to read the official specifications in a separate checkout. Enable that access for the two seats if your setup uses the same layout, and limit it to the required folders where the runtime supports path scoping. [BAND agent permissions](https://docs.band.ai/band-desktop/agents#set-what-an-agent-may-do-in-band)
+## What we learned
 
-## How we built it
+An earlier Codex practice run cost about $17. Agents also spent too long repeating checks and status updates. We made handoffs and acceptance rules more explicit and switched to OpenCode for the submitted run. Six seats used DeepSeek V4.1 Flash through OpenCode Go. The team reported **$2.76** and **1,877 requests**, with **7 h 20 min 42 s** elapsed in the room.
 
-```mermaid
-flowchart LR
-    A[Security advisories] --> C[Match affected package versions]
-    B[Deployment scans] --> C
-    C --> D[Fleet dashboard]
-    C --> E[Upgrade plan]
-    F[Maintenance windows and dependencies] --> E
-    C --> G[Historical exposure queries]
-```
-
-Six seats worked in BAND Desktop using OpenCode and `opencode-go/deepseek-v4.1-flash`. The room spans **7 h 20 min 42 s** from the first to the last agent text message. The team reported **$2.76** in spend and **1,877 OpenCode requests**. See the [factory report](FACTORY.md) for how the seats shared the work and caught a Stage 4 performance issue.
-
-## Limitations and lessons from practice
-
-- **Cost.** An earlier Codex practice run with GPT-6 Luna reached about $17 in estimated spend. We tightened the mandates and switched to OpenCode for the submitted run. The team reported **$2.76** and **1,877 requests** for that run. Per-model token totals were unavailable.
-- **Agent loops.** In practice, agents sometimes repeated checks or status updates and took too long to advance. We revised the mandates to make handoffs explicit, track progress from evidence, and escalate stalled or duplicate work. See the [Orchestrator mandate](mandates/orchestrator.md).
-- **Test scope.** All four folders passed the shipped Docker-isolated checks. The organizers run additional cases for judging.
-
-## Human involvement
-
-The [full BAND export](room.json) records two human text messages: the initial Stage 1 dispatch and one later message starting Stage 2. The Orchestrator had already recorded Stage 1 acceptance when that second message was sent. The team reports that the laptop went to sleep and the agents needed to be restarted. The second dispatch was sent to resume the work at Stage 2 after that interruption.
-
-The challenge allows a dispatch per stage and limits human input during each stage to that dispatch. The room records the two messages and their order. The laptop sleep and agent restart are reported by the team. [Participant guide](https://github.com/band-ai/starfield-buildathon-2026/blob/main/docs/participant-guide.md#build-and-check-each-stage)
+The [BAND export](room.json) records two human task messages. One starts Stage 1. The other resumes work at Stage 2 after Stage 1 was accepted. The team reports that the laptop went to sleep and the agents had to be restarted. The Orchestrator’s mandate already assigned it the remaining stages, subject to QA and independent acceptance. The room records no further human task messages through Stage 4. See the [factory report](FACTORY.md) for the handoff and usage details.
